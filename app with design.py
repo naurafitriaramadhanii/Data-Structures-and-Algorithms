@@ -42,6 +42,8 @@ st.set_page_config(page_title="Spotify Data Explorer", page_icon="🎵", layout=
 # =====================================================================
 LAV, ROSE, SUN, LIME = "#DDAAFF", "#F29CB7", "#FBCF4F", "#D2F26A"
 CREAM, PURPLE, PLUM, CHAR = "#FAEADD", "#522A6F", "#93518F", "#222023"
+SCALE = [[0, PURPLE], [0.5, ROSE], [1, SUN]]  # skala warna heatmap / bubble
+PIE_COLORS = [LAV, ROSE, SUN, LIME, PLUM, "#EAB7E3", "#FFF7B0", "#B07CE0", "#F7B38A", "#8FD6C8", "#C9A0DC", "#9AA0FF", "#F5E1A4", "#D98FB0", "#7C5CBF"]
 
 CSS = """
 @import url('https://fonts.googleapis.com/css2?family=Syne:wght@600;700;800&family=Hanken+Grotesk:wght@300;400;500;600;700&display=swap');
@@ -82,7 +84,7 @@ CSS = """
 /* ---------- Judul ---------- */
 .stApp h1{ font-size:2.7rem; font-weight:800; line-height:1.1; padding-bottom:.2rem; }
 .stApp h1::after{
-  content:""; display:block; width:88px; height:6px; margin-top:.7rem; border-radius:99px;
+  content:""; display:block; width:100%; height:6px; margin-top:.7rem; border-radius:99px;
   background:linear-gradient(90deg,var(--lav),var(--rose),var(--sun));
 }
 .stApp h2, .stApp h3{ font-weight:700; }
@@ -98,7 +100,7 @@ hr{ border-color:var(--glass-bd) !important; }
 /* semua tulisan di sidebar = putih */
 [data-testid="stSidebar"] *{ color:#FFFFFF !important; }
 [data-testid="stSidebar"] h1{ font-size:1.55rem; padding-bottom:.2rem; }
-[data-testid="stSidebar"] h1::after{ width:56px; height:5px; }
+[data-testid="stSidebar"] h1::after{ width:100%; height:5px; }
 [data-testid="stSidebar"] [role="radiogroup"]{ gap:.45rem; }
 [data-testid="stSidebar"] [role="radiogroup"] label{
   width:100%; padding:.6rem 1.1rem; border-radius:999px; cursor:pointer;
@@ -367,6 +369,19 @@ hr{ border-color:var(--glass-bd) !important; }
 .dz-pill{ display:inline-block; padding:.12rem .75rem; border-radius:999px; font-weight:700; font-size:.82rem; }
 .dz-genre{ background:rgba(221,170,255,.18); color:var(--lav); border:1px solid rgba(221,170,255,.38); }
 .dz-pop{ background:var(--lime); color:var(--ink); box-shadow:0 4px 14px rgba(210,242,106,.28); }
+
+/* ---------- Nama pembuat (di bawah judul Home) ---------- */
+.team{ display:flex; flex-wrap:wrap; align-items:center; gap:.6rem; margin:.3rem 0 1.4rem; }
+.team em.team-label{ font-style:normal; color:rgba(250,234,221,.70); font-size:.9rem; margin-right:.2rem; }
+.team .team-chip{
+  display:inline-flex; align-items:center; gap:.55rem; padding:.42rem 1.05rem; border-radius:999px;
+  background:rgba(255,255,255,.07); border:1px solid var(--c); color:#FFFFFF;
+  font-weight:600; font-size:.92rem;
+  box-shadow:0 0 18px color-mix(in srgb, var(--c) 30%, transparent);
+}
+.team .team-chip::before{ content:""; width:.55rem; height:.55rem; border-radius:50%; background:var(--c); }
+.team .c0{ --c:#DDAAFF; } .team .c1{ --c:#F29CB7; } .team .c2{ --c:#FBCF4F; }
+.team .c3{ --c:#D2F26A; } .team .c4{ --c:#EAB7E3; }
 """
 
 
@@ -432,6 +447,8 @@ SHIFT = 21
 MASK = (1 << SHIFT) - 1
 BIG = 1 << 20  # dipakai untuk membalik urutan (descending)
 
+TEAM = ["Vione - 17", "Stella - 19", "Arivina - 26", "Ais - 28", "Naura - 37"]  # pembuat aplikasi
+
 
 # =====================================================================
 # 1. LOAD DATA
@@ -457,6 +474,15 @@ class Dataset:
             .reset_index()
         )
         self.genre_list = sorted(self.genre_stats["genre"].astype(str).tolist())
+        # agregat tambahan untuk "Eksplorasi Visualisasi" di Home (dihitung sekali)
+        self.year_pop = df.groupby("year", observed=True)["popularity"].mean().rename("rata_rata").reset_index()
+        pop_counts = np.bincount(df["popularity"].to_numpy().astype(np.int64), minlength=101)
+        self.pop_hist = pd.DataFrame({"popularity": np.arange(len(pop_counts)), "jumlah": pop_counts})
+        top_g = self.genre_stats.nlargest(12, "jumlah_lagu")["genre"].astype(str).tolist()
+        heat = df[df["genre"].isin(top_g)].groupby(["genre", "year"], observed=True).size().unstack(fill_value=0)
+        heat.index = heat.index.astype(str)
+        self.heat = heat.loc[[g for g in top_g if g in heat.index]]
+        self.sample = df.sample(min(150_000, len(df)), random_state=42)  # untuk box plot
         self.tree = None  # dibangun lazy di halaman Tree
 
 
@@ -1061,7 +1087,8 @@ def show_rows(ds, idx_list, max_rows=500):
 # ---------------------------- HOME ----------------------------------
 def page_home(ds: Dataset):
     st.title("🎵 Spotify Data Explorer")
-    st.caption("Statistik umum dataset Spotify. Halaman lain memakai algoritma Searching, Sorting, dan Tree yang ditulis manual.")
+    chips = "".join(f'<span class="team-chip c{i % 5}">{html_lib.escape(n)}</span>' for i, n in enumerate(TEAM))
+    st.markdown(f'<div class="team"><em class="team-label">Dibuat oleh</em>{chips}</div>', unsafe_allow_html=True)
 
     df = ds.df
     c1, c2, c3, c4 = st.columns(4)
@@ -1093,6 +1120,73 @@ def page_home(ds: Dataset):
     fig = px.bar(gs, x="genre", y="rata_rata", hover_data=["jumlah_lagu"],
                  labels={"rata_rata": "Rata-rata popularity", "genre": "Genre"}, height=450)
     st.plotly_chart(fig)
+
+    # ------------------- Eksplorasi Visualisasi -------------------
+    st.subheader("Eksplorasi Visualisasi")
+    v1, v2, v3, v4, v5, v6 = st.tabs([
+        "Proporsi Genre (Donut)", "Tren Popularitas (Garis)", "Sebaran Popularitas (Histogram)",
+        "Jumlah vs Popularitas (Bubble)", "Genre × Tahun (Heatmap)", "Popularitas per Genre (Box Plot)",
+    ])
+    gs_all = ds.genre_stats.assign(genre=ds.genre_stats["genre"].astype(str))
+
+    with v1:
+        n_top = st.slider("Jumlah genre ditampilkan", 5, 15, 10, key="viz_pie_n")
+        ranked = gs_all.sort_values("jumlah_lagu", ascending=False)
+        rest = int(ranked["jumlah_lagu"].iloc[n_top:].sum())
+        pie_df = pd.concat(
+            [ranked[["genre", "jumlah_lagu"]].head(n_top),
+             pd.DataFrame({"genre": ["Lainnya"], "jumlah_lagu": [rest]})],
+            ignore_index=True,
+        )
+        fig = px.pie(pie_df, names="genre", values="jumlah_lagu", hole=0.55, color_discrete_sequence=PIE_COLORS)
+        fig.update_traces(textinfo="percent+label", textposition="outside",
+                          marker=dict(line=dict(color=CHAR, width=2)))
+        fig.update_layout(showlegend=False, height=540, margin=dict(t=40, b=40, l=80, r=80))
+        st.plotly_chart(fig)
+
+    with v2:
+        fig = px.line(ds.year_pop, x="year", y="rata_rata", markers=True,
+                      labels={"year": "Tahun", "rata_rata": "Rata-rata popularity"})
+        fig.update_traces(line=dict(color=LAV, width=3), marker=dict(color=SUN, size=9))
+        fig.update_layout(height=460)
+        st.plotly_chart(fig)
+
+    with v3:
+        fig = px.bar(ds.pop_hist, x="popularity", y="jumlah",
+                     labels={"popularity": "Nilai popularity", "jumlah": "Jumlah lagu"})
+        fig.update_traces(marker_color=ROSE)
+        fig.update_layout(bargap=0.05, height=460)
+        st.plotly_chart(fig)
+
+    with v4:
+        b = gs_all.copy()
+        b["label"] = ""
+        top_ix = b.nlargest(10, "jumlah_lagu").index
+        b.loc[top_ix, "label"] = b.loc[top_ix, "genre"]
+        fig = px.scatter(b, x="jumlah_lagu", y="rata_rata", size="jumlah_lagu", color="rata_rata",
+                         text="label", hover_name="genre", log_x=True, size_max=48,
+                         color_continuous_scale=SCALE,
+                         labels={"jumlah_lagu": "Jumlah lagu (skala log)", "rata_rata": "Rata-rata popularity"})
+        fig.update_traces(textposition="top center", textfont_color=CREAM)
+        fig.update_layout(coloraxis_showscale=False, height=540)
+        st.plotly_chart(fig)
+
+    with v5:
+        fig = px.imshow(ds.heat, aspect="auto", color_continuous_scale=SCALE,
+                        labels=dict(x="Tahun", y="Genre", color="Jumlah lagu"))
+        fig.update_xaxes(type="category")
+        fig.update_layout(height=520)
+        st.plotly_chart(fig)
+
+    with v6:
+        top_box = gs_all.nlargest(10, "jumlah_lagu")["genre"].tolist()
+        sm = ds.sample.assign(genre=ds.sample["genre"].astype(str))
+        sm = sm[sm["genre"].isin(top_box)]
+        fig = px.box(sm, x="genre", y="popularity", color="genre", points=False,
+                     category_orders={"genre": top_box}, color_discrete_sequence=PIE_COLORS,
+                     labels={"genre": "Genre", "popularity": "Popularity"})
+        fig.update_layout(showlegend=False, height=520)
+        st.plotly_chart(fig)
 
 
 # ---------------------------- SEARCH --------------------------------
@@ -1140,10 +1234,6 @@ def page_search(ds: Dataset):
 # ---------------------------- SORTING -------------------------------
 def page_sorting(ds: Dataset):
     st.title("📊 Music Sorting")
-    st.caption(
-        "Algoritma sorting ditulis manual (pure Python). Algoritma O(n²) sangat lambat untuk 1 juta lebih data, "
-        "jadi ada pengaturan ukuran sampel / jumlah putaran (Top-K)."
-    )
     t1, t2, t3, t4, t5 = st.tabs([
         "Lagu Terpopuler (Bubble)", "Artis Terbanyak (Selection)",
         "Urutan Tahun (Insertion)", "Pengurutan Popularitas (Merge)", "Perbandingan Waktu",
