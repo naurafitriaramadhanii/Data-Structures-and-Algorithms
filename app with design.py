@@ -149,11 +149,9 @@ h1,h2,h3,h4{font-weight:900 !important;text-transform:uppercase;letter-spacing:.
 .pill{display:inline-flex;align-items:center;gap:10px;margin-top:1.3rem;padding:8px 10px 8px 16px;border-radius:999px;background:var(--sage);box-shadow:0 4px 0 rgba(95,102,71,.25);}
 .pill-ic{color:var(--white);font-weight:900;}
 .pill-in{background:var(--cream);color:var(--sage-d);border-radius:999px;padding:6px 18px;font-weight:800;font-size:.8rem;letter-spacing:.05em;text-transform:uppercase;}
-.team{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 10px;margin-top:1.3rem;max-width:700px;}
-.team-m{display:flex;flex-direction:column;background:var(--card);border-radius:16px;padding:8px 16px;box-shadow:0 3px 0 rgba(95,102,71,.28);}
-.team-m b{color:var(--white);font-weight:800;font-size:.78rem;text-transform:uppercase;letter-spacing:.03em;line-height:1.25;}
-.team-m span{color:#e6e9d3;font-weight:600;font-size:.68rem;letter-spacing:.08em;}
-@media(max-width:900px){.team{grid-template-columns:1fr;}}
+.team{display:flex;flex-wrap:wrap;gap:6px;margin-top:1rem;}
+.team-m{background:var(--card);border-radius:999px;padding:4px 12px;box-shadow:0 2px 0 rgba(95,102,71,.28);color:var(--white);font-weight:800;font-size:.7rem;text-transform:uppercase;letter-spacing:.04em;white-space:nowrap;}
+.team-m span{color:#e6e9d3;font-weight:600;margin-left:4px;}
 @media(max-width:900px){.vinyl,.ring,.ctls{display:none;}.hero{padding:22px 10px;min-height:0;}.hero-title{font-size:2.1rem;}.flower{width:110px;height:110px;}}
 
 /* ---------- kartu metrik ---------- */
@@ -238,13 +236,7 @@ def esc(x):
     return _html.escape(str(x))
 
 
-TEAM = [
-    ("Vione Misi Alrizenda", "5052251017"),
-    ("Stella Clarissa Widyadhana", "5052251019"),
-    ("Arivina Chrisdila Santoso", "5052251026"),
-    ("Wafiq Nur Faizah", "5052251028"),
-    ("Naura Fitria Ramadhani", "5052251037"),
-]
+TEAM = [("Vione", "017"), ("Stella", "019"), ("Arivina", "026"), ("Wafiq", "028"), ("Naura", "037")]
 
 
 def hero(title, tagline, badge=None, team=None):
@@ -252,7 +244,7 @@ def hero(title, tagline, badge=None, team=None):
                   if badge else "")
     if team:
         badge_html += '<div class="team">' + "".join(
-            f'<div class="team-m"><b>{esc(n)}</b><span>{esc(nim)}</span></div>' for n, nim in team
+            f'<div class="team-m">{esc(n)}<span>({esc(nim)})</span></div>' for n, nim in team
         ) + "</div>"
     st.markdown(
         '<div class="hero"><div class="ring"></div><div class="disc vinyl"></div>'
