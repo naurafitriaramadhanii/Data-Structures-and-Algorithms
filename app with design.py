@@ -1,24 +1,44 @@
 # -*- coding: utf-8 -*-
 """
-theme.py - Tema "Dusk Gradient" untuk Spotify Data Explorer
-===========================================================
-Hanya mengatur TAMPILAN (CSS + warna grafik). Tidak menyentuh logika app.py.
+SPOTIFY DATA EXPLORER - Streamlit Web App
+=========================================
+Fitur : Statistik, Searching (Linear Search), Sorting (Bubble/Selection/
+        Insertion/Merge/Quick), Tree (Genre -> Artis -> Lagu) dan BST.
+Tema  : "Dusk Gradient" (CSS + warna grafik ada di bagian TEMA di bawah).
 
-Palet (dari gambar inspirasi):
-    Wet Charcoal  #222023   Purple Seduction #522A6F   Plum   #93518F
-    Lavender      #DDAAFF   Orchid #EAB7E3             Rose   #F29CB7
-    Sun           #FBCF4F   Butter #FFF7B0             Cream  #FAEADD
-    Lime (aksen)  #D2F26A
+Cara menjalankan:
+    pip install streamlit pandas numpy plotly
+    streamlit run app.py
 
-Font  : Syne (judul, lebar & tebal seperti "Gradient" di gambar 1)
-        Hanken Grotesk (teks kecil / isi)
+Letakkan file `spotify_data.csv` di folder yang sama dengan app.py
 """
 
+import glob
+import io
+import json
+import math
+import os
+import random
+import re
+import tempfile
+import time
+import urllib.request
+
+import numpy as np
+import pandas as pd
+import plotly.express as px
 import plotly.graph_objects as go
 import plotly.io as pio
-import plotly.express as px
 import streamlit as st
 
+st.set_page_config(page_title="Spotify Data Explorer", page_icon="🎵", layout="wide")
+
+# =====================================================================
+# TEMA "DUSK GRADIENT"  (hanya tampilan: CSS + warna grafik, tanpa mengubah logika)
+# Palet : Wet Charcoal #222023, Purple Seduction #522A6F, Plum #93518F, Lavender #DDAAFF,
+#         Rose #F29CB7, Sun #FBCF4F, Cream #FAEADD, Lime (aksen) #D2F26A
+# Font  : Syne (judul) + Hanken Grotesk (isi)
+# =====================================================================
 LAV, ROSE, SUN, LIME = "#DDAAFF", "#F29CB7", "#FBCF4F", "#D2F26A"
 CREAM, PURPLE, PLUM, CHAR = "#FAEADD", "#522A6F", "#93518F", "#222023"
 
@@ -230,8 +250,939 @@ def _patch_plotly_chart():
     st.plotly_chart = themed
 
 
-def apply():
-    """Panggil SEKALI, tepat setelah st.set_page_config(...)."""
+def apply_theme():
+    """Dipanggil SEKALI, tepat setelah st.set_page_config(...)."""
     st.markdown(f"<style>{CSS}</style>", unsafe_allow_html=True)
     _plotly_theme()
     _patch_plotly_chart()
+
+
+apply_theme()
+
+DEFAULT_CSV = "spotify_data.csv"
+PART_PATTERN = "spotify_data_part_*.csv*"   # .csv atau .csv.gz
+GITHUB_REPO = "naurafitriaramadhanii/Data-Structures-and-Algorithms"  # fallback: unduh data dari repo ini
+GITHUB_BRANCH = "main"
+# urutan kolom file asli (dipakai jika salah satu part tidak punya header)
+ALL_COLS = ["idx", "artist_name", "track_name", "track_id", "popularity", "year", "genre",
+            "danceability", "energy", "key", "loudness", "mode", "speechiness", "acousticness",
+            "instrumentalness", "liveness", "valence", "tempo", "duration_ms", "time_signature"]
+USE_COLS = ["artist_name", "track_name", "popularity", "year", "genre"]
+DISPLAY_COLS = ["track_name", "artist_name", "genre", "year", "popularity"]
+
+# Kunci sorting = (nilai << SHIFT) | indeks_baris  -> semua kunci unik, sorting
+# jadi murni membandingkan integer (cepat) dan indeks baris tetap terbawa.
+SHIFT = 21
+MASK = (1 << SHIFT) - 1
+BIG = 1 << 20  # dipakai untuk membalik urutan (descending)
+
+
+# =====================================================================
+# 1. LOAD DATA
+# =====================================================================
+class Dataset:
+    """Menyimpan DataFrame + list Python (untuk algoritma manual) + agregat."""
+
+    def __init__(self, df: pd.DataFrame):
+        self.df = df
+        self.n = len(df)
+        # list Python untuk Linear Search (huruf kecil agar case-insensitive)
+        self.tracks_l = df["track_name"].str.lower().tolist()
+        self.artists_l = df["artist_name"].str.lower().tolist()
+        self.genres = df["genre"].tolist()
+        self.pops = df["popularity"].tolist()
+        self.years = df["year"].tolist()
+        # agregat (untuk halaman Home)
+        self.artist_counts = df["artist_name"].value_counts()
+        self.year_counts = df.groupby("year").size().rename("jumlah").reset_index()
+        self.genre_stats = (
+            df.groupby("genre", observed=True)["popularity"]
+            .agg(rata_rata="mean", jumlah_lagu="count")
+            .reset_index()
+        )
+        self.genre_list = sorted(self.genre_stats["genre"].astype(str).tolist())
+        self.tree = None  # dibangun lazy di halaman Tree
+
+
+def _clean(df: pd.DataFrame) -> pd.DataFrame:
+    df = df[USE_COLS].copy()
+    df["artist_name"] = df["artist_name"].fillna("Unknown Artist").astype(str)
+    df["track_name"] = df["track_name"].fillna("Unknown Track").astype(str)
+    df["genre"] = df["genre"].astype(str).astype("category")
+    df["popularity"] = df["popularity"].astype("int16")
+    df["year"] = df["year"].astype("int16")
+    return df.reset_index(drop=True)
+
+
+def _read_part(src) -> pd.DataFrame:
+    """Baca satu file CSV. Jika file tidak punya header (mis. part 2), kolom diberi nama manual."""
+    def rewind():
+        if hasattr(src, "seek"):
+            src.seek(0)
+
+    head = pd.read_csv(src, nrows=0)
+    rewind()
+    if all(c in head.columns for c in USE_COLS):
+        df = pd.read_csv(src, usecols=USE_COLS)
+    else:
+        df = pd.read_csv(src, header=None, names=ALL_COLS[: len(head.columns)], usecols=USE_COLS)
+    return df
+
+
+@st.cache_resource(show_spinner="Memuat dataset & menyiapkan struktur data (sekali saja)...")
+def get_dataset(paths: tuple = (), files: tuple = ()) -> Dataset:
+    """paths = tuple path file; files = tuple bytes (hasil upload). Semua part digabung."""
+    parts = [_read_part(p) for p in paths] + [_read_part(io.BytesIO(b)) for b in files]
+    raw = pd.concat(parts, ignore_index=True)
+    return Dataset(_clean(raw))
+
+
+def _natural_key(p):
+    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", str(p))]
+
+
+def _app_dir():
+    return os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
+
+
+def _walk_files(base, suffix):
+    """Telusuri semua subfolder (kecuali folder tersembunyi / virtualenv)."""
+    skip = {"node_modules", "site-packages", "venv", "env", "__pycache__"}
+    for root, dirs, files in os.walk(base):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in skip]
+        for f in files:
+            if f.lower().endswith(suffix):
+                yield os.path.join(root, f)
+
+
+def notebook_csv_names(base):
+    """Baca semua file .ipynb di repo, ambil nama file CSV (spotify*.csv) yang disebut di dalam sel-selnya."""
+    names = set()
+    for nb_path in _walk_files(base, ".ipynb"):
+        try:
+            with open(nb_path, encoding="utf-8") as f:
+                nb = json.load(f)
+        except Exception:
+            continue
+        for cell in nb.get("cells", []):
+            src = cell.get("source", "")
+            src = "".join(src) if isinstance(src, list) else src
+            src = src.replace("\\", "/")
+            for m in re.findall(r"[\w.\-]+\.csv(?:\.gz)?", src, flags=re.I):
+                if "spotify" in m.lower():
+                    names.add(m.lower())
+    return names
+
+
+def find_csv_files(path: str):
+    """Urutan pencarian: (1) path/pola dari sidebar, (2) nama file yang disebut di ipynb,
+    (3) spotify_data_part_*.csv di semua subfolder, (4) spotify_data.csv di semua subfolder."""
+    here = _app_dir()
+    bases = [".", here]
+
+    # (1) path / pola yang diketik di sidebar
+    for base in bases:
+        cand = os.path.join(base, path)
+        if any(ch in path for ch in "*?["):
+            hits = sorted(glob.glob(cand), key=_natural_key)
+            if hits:
+                return hits
+        elif os.path.isfile(cand):
+            return [cand]
+
+    all_csv = list(dict.fromkeys(os.path.abspath(f) for b in bases for f in _walk_files(b, (".csv", ".csv.gz"))))
+
+    # (2) nama file yang disebut di notebook
+    wanted = notebook_csv_names(here)
+    hits = [f for f in all_csv if os.path.basename(f).lower() in wanted]
+    parts = [f for f in hits if "part" in os.path.basename(f).lower()]
+    if parts or hits:
+        return sorted(parts or hits, key=_natural_key)
+
+    # (3) & (4) pola standar
+    parts = [f for f in all_csv if re.fullmatch(r"spotify_data_part_\d+\.csv(\.gz)?", os.path.basename(f).lower())]
+    if parts:
+        return sorted(parts, key=_natural_key)
+    single = [f for f in all_csv if os.path.basename(f).lower() in (DEFAULT_CSV, DEFAULT_CSV + ".gz")]
+    return single
+
+
+@st.cache_resource(show_spinner="Mengunduh data dari GitHub...")
+def download_from_github(repo: str, branch: str):
+    """Fallback: cari file spotify*.csv di repo GitHub lalu unduh ke folder sementara.
+    Jika tidak ada file, raise error (hasil kosong TIDAK di-cache)."""
+    api = f"https://api.github.com/repos/{repo}/git/trees/{branch}?recursive=1"
+    req = urllib.request.Request(api, headers={"User-Agent": "spotify-streamlit-app"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        tree = json.load(r)["tree"]
+    blobs = [t["path"] for t in tree if t["type"] == "blob"]
+    paths = [p for p in blobs if re.search(r"spotify.*\.csv(\.gz)?$", p, re.I)]
+    if not paths:
+        raise FileNotFoundError(
+            f"Repo '{repo}' branch '{branch}' berisi {len(blobs)} file tetapi tidak ada spotify*.csv. "
+            f"File yang terlihat: {', '.join(blobs[:12]) or '(kosong)'}"
+        )
+    parts = [p for p in paths if "part" in os.path.basename(p).lower()]
+    chosen = sorted(parts or paths, key=_natural_key)
+    out_dir = os.path.join(tempfile.gettempdir(), "spotify_data_cache")
+    os.makedirs(out_dir, exist_ok=True)
+    local = []
+    for rel in chosen:
+        dest = os.path.join(out_dir, os.path.basename(rel))
+        if not os.path.exists(dest):
+            url = f"https://raw.githubusercontent.com/{repo}/{branch}/{rel}"
+            urllib.request.urlretrieve(url, dest)
+        local.append(dest)
+    return tuple(local)
+
+
+# =====================================================================
+# 2. ALGORITMA SEARCHING
+# =====================================================================
+def linear_search(items, query, exact=False, stop_first=False):
+    """Linear Search. Return (daftar_indeks, jumlah_perbandingan, waktu_detik)."""
+    t0 = time.perf_counter()
+    found = []
+    comps = len(items)
+    if exact:
+        for i, s in enumerate(items):
+            if s == query:
+                found.append(i)
+                if stop_first:
+                    comps = i + 1
+                    break
+    else:
+        for i, s in enumerate(items):
+            if query in s:
+                found.append(i)
+                if stop_first:
+                    comps = i + 1
+                    break
+    return found, comps, time.perf_counter() - t0
+
+
+def combined_search(ds: Dataset, genre, y_min, y_max, min_pop):
+    """Searching kombinasi: genre + rentang tahun + popularitas minimum."""
+    t0 = time.perf_counter()
+    found, comps = [], 0
+    for i, (g, y, p) in enumerate(zip(ds.genres, ds.years, ds.pops)):
+        if genre:
+            comps += 1
+            if g != genre:
+                continue
+        comps += 1
+        if y < y_min or y > y_max:
+            continue
+        if min_pop > 0:
+            comps += 1
+            if p < min_pop:
+                continue
+        found.append(i)
+    return found, comps, time.perf_counter() - t0
+
+
+def binary_search(arr, target):
+    lo, hi, comps = 0, len(arr) - 1, 0
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        comps += 1
+        if arr[mid] == target:
+            return mid, comps
+        if arr[mid] < target:
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return -1, comps
+
+
+# =====================================================================
+# 3. ALGORITMA SORTING (semua mengurutkan ASCENDING, return (list, perbandingan))
+# =====================================================================
+def bubble_sort(arr, k=None):
+    """Bubble Sort. Jika k diisi, hanya k putaran pertama dijalankan:
+    k elemen terkecil sudah berada di depan dengan urutan yang benar."""
+    a = list(arr)
+    n = len(a)
+    passes = n - 1 if k is None else min(k, n - 1)
+    comps = 0
+    for i in range(passes):
+        swapped = False
+        for j in range(n - 1, i, -1):
+            if a[j] < a[j - 1]:
+                a[j], a[j - 1] = a[j - 1], a[j]
+                swapped = True
+        comps += n - 1 - i
+        if not swapped:
+            break
+    return a, comps
+
+
+def selection_sort(arr, k=None):
+    """Selection Sort. Jika k diisi, hanya k iterasi pertama (top-K)."""
+    a = list(arr)
+    n = len(a)
+    passes = n - 1 if k is None else min(k, n - 1)
+    comps = 0
+    for i in range(passes):
+        m, mi = a[i], i
+        for j in range(i + 1, n):
+            if a[j] < m:
+                m, mi = a[j], j
+        a[i], a[mi] = a[mi], a[i]
+        comps += n - 1 - i
+    return a, comps
+
+
+def insertion_sort(arr):
+    a = list(arr)
+    comps = 0
+    for i in range(1, len(a)):
+        key = a[i]
+        j = i - 1
+        while j >= 0:
+            comps += 1
+            if a[j] > key:
+                a[j + 1] = a[j]
+                j -= 1
+            else:
+                break
+        a[j + 1] = key
+    return a, comps
+
+
+def merge_sort(arr):
+    comps = [0]
+
+    def ms(a):
+        if len(a) <= 1:
+            return a
+        mid = len(a) // 2
+        left, right = ms(a[:mid]), ms(a[mid:])
+        res, i, j = [], 0, 0
+        nl, nr = len(left), len(right)
+        while i < nl and j < nr:
+            if left[i] <= right[j]:
+                res.append(left[i])
+                i += 1
+            else:
+                res.append(right[j])
+                j += 1
+        comps[0] += len(res)  # jumlah iterasi perbandingan pada penggabungan ini
+        res.extend(left[i:])
+        res.extend(right[j:])
+        return res
+
+    return ms(list(arr)), comps[0]
+
+
+def quick_sort(arr):
+    a = list(arr)
+    comps = 0
+    rnd = random.Random(1)
+    stack = [(0, len(a) - 1)]
+    while stack:
+        lo, hi = stack.pop()
+        if lo >= hi:
+            continue
+        p = rnd.randint(lo, hi)
+        a[p], a[hi] = a[hi], a[p]
+        pivot, i = a[hi], lo
+        for j in range(lo, hi):
+            if a[j] < pivot:
+                a[i], a[j] = a[j], a[i]
+                i += 1
+        a[i], a[hi] = a[hi], a[i]
+        comps += hi - lo
+        stack.append((lo, i - 1))
+        stack.append((i + 1, hi))
+    return a, comps
+
+
+def python_sorted(arr):
+    return sorted(arr), 0  # Timsort bawaan Python (pembanding, tidak dihitung perbandingannya)
+
+
+ALGOS = {
+    "Bubble Sort": bubble_sort,
+    "Selection Sort": selection_sort,
+    "Insertion Sort": insertion_sort,
+    "Merge Sort": merge_sort,
+    "Quick Sort": quick_sort,
+    "Python sorted() (Timsort)": python_sorted,
+}
+COMPLEXITY = {
+    "Bubble Sort": "O(n²)",
+    "Selection Sort": "O(n²)",
+    "Insertion Sort": "O(n²)",
+    "Merge Sort": "O(n log n)",
+    "Quick Sort": "O(n log n) rata-rata",
+    "Python sorted() (Timsort)": "O(n log n)",
+}
+
+
+def make_keys(values, idxs, descending=True):
+    v = np.asarray(values, dtype=np.int64)
+    if descending:
+        v = BIG - v
+    return ((v << SHIFT) | np.asarray(idxs, dtype=np.int64)).tolist()
+
+
+def decode_idx(keys):
+    return [k & MASK for k in keys]
+
+
+def timed(fn, *args, **kwargs):
+    t0 = time.perf_counter()
+    out, comps = fn(*args, **kwargs)
+    return out, comps, time.perf_counter() - t0
+
+
+def sample_idx(n_total, n, seed=42):
+    rng = np.random.default_rng(seed)
+    return rng.choice(n_total, size=min(n, n_total), replace=False)
+
+
+def ms(sec):
+    return f"{sec * 1000:,.2f} ms"
+
+
+# =====================================================================
+# 4. STRUKTUR TREE & BST
+# =====================================================================
+class TreeNode:
+    """Node Hierarchical Tree: root -> genre -> artis -> lagu."""
+
+    __slots__ = ("name", "kind", "count", "children", "extra")
+
+    def __init__(self, name, kind, count=0, extra=None):
+        self.name, self.kind, self.count = name, kind, count
+        self.children = {}
+        self.extra = extra
+
+    def add_child(self, node):
+        self.children[node.name] = node
+        return node
+
+    def label(self, emoji=True):
+        icons = {"root": "🎧 ", "genre": "🎼 ", "artist": "🎤 ", "track": "🎵 "} if emoji else {}
+        ic = icons.get(self.kind, "")
+        if self.kind == "root":
+            return f"{ic}{self.name} ({self.count:,} lagu)"
+        if self.kind == "genre":
+            return f"{ic}{self.name} ({self.count:,} lagu)"
+        if self.kind == "artist":
+            return f"{ic}{self.name} ({self.count:,} lagu)"
+        return f"{ic}{self.name} | pop {self.count}, {self.extra}"
+
+
+def build_genre_artist_tree(df: pd.DataFrame) -> TreeNode:
+    """Genre -> Artis dibangun dari seluruh data. Lagu ditambahkan lazy (lihat attach_songs)."""
+    root = TreeNode("Spotify", "root", count=len(df))
+    g = df.groupby(["genre", "artist_name"], observed=True).size()
+    for (genre, artist), cnt in g.items():
+        if cnt == 0:
+            continue
+        gnode = root.children.get(genre)
+        if gnode is None:
+            gnode = root.add_child(TreeNode(genre, "genre"))
+        gnode.count += int(cnt)
+        gnode.add_child(TreeNode(artist, "artist", count=int(cnt)))
+    return root
+
+
+def attach_songs(artist_node: TreeNode, rows: pd.DataFrame):
+    if artist_node.children:
+        return
+    for i, r in enumerate(rows.itertuples(index=False)):
+        name = r.track_name
+        if name in artist_node.children:
+            name = f"{name} #{i}"
+        artist_node.add_child(TreeNode(name, "track", count=int(r.popularity), extra=int(r.year)))
+
+
+def tree_lines(node, limits, prefix="", level=0):
+    kids = sorted(node.children.values(), key=lambda c: (-c.count, c.name))
+    lim = limits[level] if level < len(limits) and limits[level] is not None else len(kids)
+    shown, hidden = kids[:lim], max(0, len(kids) - lim)
+    out = []
+    for i, kid in enumerate(shown):
+        last = i == len(shown) - 1 and hidden == 0
+        out.append(f"{prefix}{'└── ' if last else '├── '}{kid.label()}")
+        out += tree_lines(kid, limits, prefix + ("    " if last else "│   "), level + 1)
+    if hidden:
+        out.append(f"{prefix}└── … (+{hidden:,} lainnya)")
+    return out
+
+
+def _esc(s, n=34):
+    s = str(s).replace('"', "'").replace("\\", "/")
+    return s if len(s) <= n else s[: n - 1] + "…"
+
+
+def tree_to_dot(root, limits):
+    colors = {"root": "#D2F26A", "genre": "#DDAAFF", "artist": "#F29CB7", "track": "#FBCF4F"}
+    lines = [
+        "digraph G {",
+        "rankdir=LR;",
+        'bgcolor="transparent";',
+        'node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=11, color="#522A6F", fontcolor="#1b1320"];',
+        'edge [color="#DDAAFF", penwidth=1.3];',
+    ]
+    counter = [0]
+
+    def walk(node, level):
+        nid = f"n{counter[0]}"
+        counter[0] += 1
+        lines.append(f'{nid} [label="{_esc(node.label(emoji=False))}", fillcolor="{colors[node.kind]}"];')
+        kids = sorted(node.children.values(), key=lambda c: (-c.count, c.name))
+        lim = limits[level] if level < len(limits) and limits[level] is not None else len(kids)
+        for kid in kids[:lim]:
+            lines.append(f"{nid} -> {walk(kid, level + 1)};")
+        return nid
+
+    walk(root, 0)
+    lines.append("}")
+    return "\n".join(lines)
+
+
+class BSTNode:
+    __slots__ = ("key", "vals", "left", "right")
+
+    def __init__(self, key, val):
+        self.key, self.vals, self.left, self.right = key, [val], None, None
+
+
+class BST:
+    """Binary Search Tree (iteratif, tanpa rekursi agar aman untuk data besar)."""
+
+    def __init__(self):
+        self.root, self.size = None, 0
+
+    def insert(self, key, val):
+        if self.root is None:
+            self.root, self.size = BSTNode(key, val), 1
+            return
+        cur = self.root
+        while True:
+            if key == cur.key:
+                cur.vals.append(val)
+                return
+            if key < cur.key:
+                if cur.left is None:
+                    cur.left, self.size = BSTNode(key, val), self.size + 1
+                    return
+                cur = cur.left
+            else:
+                if cur.right is None:
+                    cur.right, self.size = BSTNode(key, val), self.size + 1
+                    return
+                cur = cur.right
+
+    def search(self, key):
+        """Return (daftar_nilai | None, jumlah_perbandingan, jalur_kunci)."""
+        cur, comps, path = self.root, 0, []
+        while cur is not None:
+            comps += 1
+            path.append(cur.key)
+            if key == cur.key:
+                return cur.vals, comps, path
+            cur = cur.left if key < cur.key else cur.right
+        return None, comps, path
+
+    def height(self):
+        if self.root is None:
+            return 0
+        h, stack = 0, [(self.root, 1)]
+        while stack:
+            node, d = stack.pop()
+            h = max(h, d)
+            if node.left:
+                stack.append((node.left, d + 1))
+            if node.right:
+                stack.append((node.right, d + 1))
+        return h
+
+    def inorder(self, limit=20):
+        out, stack, cur = [], [], self.root
+        while (cur is not None or stack) and len(out) < limit:
+            while cur is not None:
+                stack.append(cur)
+                cur = cur.left
+            cur = stack.pop()
+            out.append(cur.key)
+            cur = cur.right
+        return out
+
+    def to_dot(self, n=18):
+        lines = [
+            "digraph BST {",
+            'bgcolor="transparent";',
+            'node [shape=ellipse, style=filled, fillcolor="#DDAAFF", color="#522A6F", fontcolor="#1b1320", fontname="Helvetica", fontsize=11];',
+            'edge [color="#F29CB7", fontcolor="#FAEADD", penwidth=1.3];',
+        ]
+        if self.root is None:
+            return "digraph BST {}"
+        stack, cnt = [(self.root, "n0")], 1
+        while stack:
+            node, nid = stack.pop()
+            lines.append(f'{nid} [label="{_esc(node.key, n)}"];')
+            for side, child in (("L", node.left), ("R", node.right)):
+                if child:
+                    cid = f"n{cnt}"
+                    cnt += 1
+                    lines.append(f'{nid} -> {cid} [label="{side}", fontsize=9];')
+                    stack.append((child, cid))
+        lines.append("}")
+        return "\n".join(lines)
+
+
+# =====================================================================
+# 5. HALAMAN
+# =====================================================================
+def show_rows(ds, idx_list, max_rows=500):
+    if not idx_list:
+        st.info("Tidak ada data yang cocok.")
+        return
+    shown = idx_list[:max_rows]
+    st.dataframe(ds.df.iloc[shown][DISPLAY_COLS].reset_index(drop=True))
+    if len(idx_list) > max_rows:
+        st.caption(f"Menampilkan {max_rows:,} dari {len(idx_list):,} hasil.")
+
+
+# ---------------------------- HOME ----------------------------------
+def page_home(ds: Dataset):
+    st.title("🎵 Spotify Data Explorer")
+    st.caption("Statistik umum dataset Spotify. Halaman lain memakai algoritma Searching, Sorting, dan Tree yang ditulis manual.")
+
+    df = ds.df
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Total Lagu", f"{ds.n:,}")
+    c2.metric("Total Artis", f"{df['artist_name'].nunique():,}")
+    c3.metric("Total Genre", f"{df['genre'].nunique():,}")
+    c4.metric("Rentang Tahun", f"{int(df['year'].min())} – {int(df['year'].max())}")
+
+    st.subheader("Distribusi Lagu Berdasarkan Tahun Rilis")
+    fig = px.bar(ds.year_counts, x="year", y="jumlah", labels={"year": "Tahun", "jumlah": "Jumlah lagu"})
+    st.plotly_chart(fig)
+
+    left, right = st.columns(2)
+    top_n = st.slider("Jumlah Top-N", 5, 30, 10)
+    with left:
+        st.subheader(f"Top {top_n} Artis (Jumlah Lagu Terbanyak)")
+        top_art = ds.artist_counts.head(top_n).rename("jumlah_lagu").reset_index()
+        top_art.columns = ["artis", "jumlah_lagu"]
+        fig = px.bar(top_art.iloc[::-1], x="jumlah_lagu", y="artis", orientation="h")
+        st.plotly_chart(fig)
+    with right:
+        st.subheader(f"Top {top_n} Lagu Terpopuler")
+        top_songs = df.nlargest(top_n, "popularity")[DISPLAY_COLS].reset_index(drop=True)
+        top_songs.index += 1
+        st.dataframe(top_songs)
+
+    st.subheader("Rata-rata Popularity per Genre")
+    gs = ds.genre_stats.sort_values("rata_rata", ascending=False)
+    fig = px.bar(gs, x="genre", y="rata_rata", hover_data=["jumlah_lagu"],
+                 labels={"rata_rata": "Rata-rata popularity", "genre": "Genre"}, height=450)
+    st.plotly_chart(fig)
+
+
+# ---------------------------- SEARCH --------------------------------
+def text_search_ui(ds, field):
+    label = "judul lagu" if field == "track" else "nama artis"
+    items = ds.tracks_l if field == "track" else ds.artists_l
+    q = st.text_input(f"Masukkan {label}", key=f"q_{field}")
+    c1, c2 = st.columns(2)
+    exact = c1.checkbox("Cocok persis (exact match)", key=f"ex_{field}")
+    stop = c2.checkbox("Berhenti di kecocokan pertama", key=f"st_{field}")
+    if not q.strip():
+        st.info(f"Ketik {label} untuk memulai Linear Search (tidak peka huruf besar/kecil).")
+        return
+    idx, comps, dt = linear_search(items, q.strip().lower(), exact, stop)
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Hasil ditemukan", f"{len(idx):,}")
+    m2.metric("Jumlah perbandingan", f"{comps:,}")
+    m3.metric("Waktu eksekusi", ms(dt))
+    show_rows(ds, idx)
+
+
+def page_search(ds: Dataset):
+    st.title("🔎 Music Search")
+    st.caption("Semua pencarian memakai **Linear Search**: data dicek satu per satu dari indeks 0.")
+    t1, t2, t3 = st.tabs(["Judul Lagu", "Nama Artis", "Filter Genre & Tahun"])
+    with t1:
+        text_search_ui(ds, "track")
+    with t2:
+        text_search_ui(ds, "artist")
+    with t3:
+        st.write("Searching kombinasi: genre + rentang tahun + popularitas minimum dalam satu kali scan.")
+        c1, c2, c3 = st.columns(3)
+        genre = c1.selectbox("Genre", ["(Semua)"] + ds.genre_list)
+        y_lo, y_hi = int(ds.df["year"].min()), int(ds.df["year"].max())
+        yr = c2.slider("Rentang tahun", y_lo, y_hi, (y_lo, y_hi))
+        min_pop = c3.slider("Popularity minimum", 0, 100, 0)
+        if st.button("Cari", key="btn_combined"):
+            idx, comps, dt = combined_search(ds, None if genre == "(Semua)" else genre, yr[0], yr[1], min_pop)
+            m1, m2, m3 = st.columns(3)
+            m1.metric("Hasil ditemukan", f"{len(idx):,}")
+            m2.metric("Jumlah perbandingan", f"{comps:,}")
+            m3.metric("Waktu eksekusi", ms(dt))
+            show_rows(ds, idx)
+
+
+# ---------------------------- SORTING -------------------------------
+def page_sorting(ds: Dataset):
+    st.title("📊 Music Sorting")
+    st.caption(
+        "Algoritma sorting ditulis manual (pure Python). Algoritma O(n²) sangat lambat untuk 1 juta lebih data, "
+        "jadi ada pengaturan ukuran sampel / jumlah putaran (Top-K)."
+    )
+    t1, t2, t3, t4, t5 = st.tabs([
+        "Lagu Terpopuler (Bubble)", "Artis Terbanyak (Selection)",
+        "Urutan Tahun (Insertion)", "Pengurutan Popularitas (Merge)", "Perbandingan Waktu",
+    ])
+    df = ds.df
+
+    # --- Bubble Sort: ranking lagu terpopuler ---
+    with t1:
+        st.write(
+            "**Bubble Sort Top-K**: Bubble Sort dijalankan pada seluruh data (sesuai filter) selama K putaran. "
+            "Setiap putaran 'menggelembungkan' satu lagu paling populer ke posisi depan, "
+            "jadi K posisi teratas sama persis dengan hasil Bubble Sort penuh."
+        )
+        c1, c2 = st.columns(2)
+        g = c1.selectbox("Filter genre (opsional, makin sempit makin cepat)", ["(Semua)"] + ds.genre_list, key="bub_g")
+        k = c2.slider("K (jumlah ranking)", 5, 50, 10, key="bub_k")
+        if st.button("Jalankan Bubble Sort", key="bub_run"):
+            with st.spinner("Menjalankan Bubble Sort..."):
+                if g == "(Semua)":
+                    idxs = np.arange(ds.n)
+                else:
+                    idxs = np.flatnonzero((df["genre"] == g).to_numpy())
+                keys = make_keys(df["popularity"].to_numpy()[idxs], idxs, descending=True)
+                out, comps, dt = timed(bubble_sort, keys, k)
+            m1, m2, m3 = st.columns(3)
+            m1.metric("Jumlah data diproses", f"{len(keys):,}")
+            m2.metric("Jumlah perbandingan", f"{comps:,}")
+            m3.metric("Waktu eksekusi", ms(dt))
+            res = df.iloc[decode_idx(out[:k])][DISPLAY_COLS].reset_index(drop=True)
+            res.index += 1
+            st.dataframe(res)
+
+    # --- Selection Sort: ranking artis ---
+    with t2:
+        st.write(
+            "**Selection Sort Top-K** pada jumlah lagu seluruh artis. Urutan artis diacak dulu agar tidak "
+            "bergantung pada urutan bawaan pandas."
+        )
+        k = st.slider("K (jumlah ranking)", 5, 50, 10, key="sel_k")
+        if st.button("Jalankan Selection Sort", key="sel_run"):
+            names = ds.artist_counts.index.to_numpy()
+            counts = ds.artist_counts.to_numpy()
+            perm = np.random.default_rng(7).permutation(len(names))
+            names, counts = names[perm], counts[perm]
+            keys = make_keys(counts, np.arange(len(names)), descending=True)
+            out, comps, dt = timed(selection_sort, keys, k)
+            m1, m2, m3 = st.columns(3)
+            m1.metric("Jumlah artis diproses", f"{len(keys):,}")
+            m2.metric("Jumlah perbandingan", f"{comps:,}")
+            m3.metric("Waktu eksekusi", ms(dt))
+            ids = decode_idx(out[:k])
+            res = pd.DataFrame({"artis": names[ids], "jumlah_lagu": counts[ids]})
+            res.index += 1
+            st.dataframe(res)
+
+    # --- Insertion Sort: urutan tahun ---
+    with t3:
+        st.write("**Insertion Sort** mengurutkan sampel acak lagu berdasarkan tahun rilis (lama → baru).")
+        n = st.slider("Ukuran sampel", 500, 5000, 2000, 500, key="ins_n")
+        if n >= 4000:
+            st.warning("Insertion Sort O(n²): ukuran besar bisa memakan beberapa detik.")
+        if st.button("Jalankan Insertion Sort", key="ins_run"):
+            idxs = sample_idx(ds.n, n)
+            keys = make_keys(df["year"].to_numpy()[idxs], idxs, descending=False)
+            out, comps, dt = timed(insertion_sort, keys)
+            m1, m2, m3 = st.columns(3)
+            m1.metric("Jumlah data", f"{len(keys):,}")
+            m2.metric("Jumlah perbandingan", f"{comps:,}")
+            m3.metric("Waktu eksekusi", ms(dt))
+            res = df.iloc[decode_idx(out)][DISPLAY_COLS].reset_index(drop=True)
+            st.dataframe(res.head(200))
+            st.caption("Menampilkan 200 baris pertama hasil pengurutan.")
+
+    # --- Merge Sort: popularitas ---
+    with t4:
+        st.write("**Merge Sort** mengurutkan lagu berdasarkan popularitas (tinggi → rendah).")
+        c1, c2 = st.columns(2)
+        whole = c2.checkbox("Gunakan seluruh dataset (bisa >15 detik)", key="mer_all")
+        n = c1.slider("Ukuran sampel", 10_000, min(500_000, ds.n), min(100_000, ds.n), 10_000, key="mer_n",
+                      disabled=whole)
+        if st.button("Jalankan Merge Sort", key="mer_run"):
+            with st.spinner("Menjalankan Merge Sort..."):
+                idxs = np.arange(ds.n) if whole else sample_idx(ds.n, n)
+                keys = make_keys(df["popularity"].to_numpy()[idxs], idxs, descending=True)
+                out, comps, dt = timed(merge_sort, keys)
+            m1, m2, m3 = st.columns(3)
+            m1.metric("Jumlah data", f"{len(keys):,}")
+            m2.metric("Jumlah perbandingan", f"{comps:,}")
+            m3.metric("Waktu eksekusi", ms(dt))
+            res = df.iloc[decode_idx(out[:50])][DISPLAY_COLS].reset_index(drop=True)
+            res.index += 1
+            st.dataframe(res)
+            st.caption("Menampilkan 50 lagu terpopuler dari data yang diurutkan.")
+
+    # --- Perbandingan waktu ---
+    with t5:
+        st.write("Semua algoritma mengurutkan **data yang sama** (sampel acak popularitas).")
+        n = st.slider("Ukuran sampel", 500, 5000, 2000, 500, key="cmp_n")
+        log_y = st.checkbox("Skala logaritmik (sumbu Y)", value=True, key="cmp_log")
+        if st.button("Bandingkan Algoritma", key="cmp_run"):
+            idxs = sample_idx(ds.n, n)
+            keys = make_keys(df["popularity"].to_numpy()[idxs], idxs, descending=True)
+            reference = sorted(keys)
+            rows = []
+            prog = st.progress(0.0)
+            for i, (name, fn) in enumerate(ALGOS.items()):
+                out, comps, dt = timed(fn, keys)
+                rows.append({
+                    "Algoritma": name, "Waktu (ms)": round(dt * 1000, 3),
+                    "Perbandingan": comps if comps else None,
+                    "Kompleksitas": COMPLEXITY[name], "Hasil benar": out == reference,
+                })
+                prog.progress((i + 1) / len(ALGOS))
+            prog.empty()
+            res = pd.DataFrame(rows).sort_values("Waktu (ms)").reset_index(drop=True)
+            st.dataframe(res)
+            fig = px.bar(res, x="Algoritma", y="Waktu (ms)", color="Algoritma", log_y=log_y,
+                         text="Waktu (ms)", title=f"Waktu eksekusi untuk n = {len(keys):,}")
+            st.plotly_chart(fig)
+            st.caption("Python sorted() ditulis dalam C sehingga jauh lebih cepat; dimasukkan hanya sebagai pembanding.")
+
+
+# ---------------------------- TREE ----------------------------------
+def page_tree(ds: Dataset):
+    st.title("🌳 Music Tree")
+    if ds.tree is None:
+        with st.spinner("Membangun tree Genre → Artis (sekali saja)..."):
+            ds.tree = build_genre_artist_tree(ds.df)
+    tree = ds.tree
+    n_art = sum(len(gn.children) for gn in tree.children.values())
+
+    t1, t2 = st.tabs(["Hierarchical Tree: Genre → Artis → Lagu", "Binary Search Tree (BST)"])
+
+    with t1:
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Root", tree.name)
+        c2.metric("Node genre", f"{len(tree.children):,}")
+        c3.metric("Node artis", f"{n_art:,}")
+        c4.metric("Tinggi tree", "3 level (+ root)")
+
+        genre = st.selectbox("Pilih genre", ds.genre_list, index=ds.genre_list.index("pop") if "pop" in ds.genre_list else 0)
+        c1, c2 = st.columns(2)
+        n_artists = c1.slider("Jumlah artis ditampilkan (terbanyak lagu)", 3, 15, 5)
+        n_songs = c2.slider("Jumlah lagu per artis (terpopuler)", 1, 8, 3)
+
+        gnode = tree.children[genre]
+        gdf = ds.df[ds.df["genre"] == genre]
+        top_artists = sorted(gnode.children.values(), key=lambda a: (-a.count, a.name))[:n_artists]
+        for a in top_artists:
+            rows = gdf[gdf["artist_name"] == a.name].sort_values("popularity", ascending=False)
+            attach_songs(a, rows)
+
+        limits = (None, n_artists, n_songs)
+        sub_root = TreeNode("Spotify", "root", count=tree.count)
+        sub_root.add_child(gnode)
+        tt1, tt2, tt3 = st.tabs(["Teks", "Diagram (Graphviz)", "Treemap Seluruh Genre"])
+        with tt1:
+            st.code("\n".join([sub_root.label()] + tree_lines(sub_root, limits)), language=None)
+        with tt2:
+            st.graphviz_chart(tree_to_dot(sub_root, limits))
+        with tt3:
+            data = []
+            for gn in tree.children.values():
+                for a in sorted(gn.children.values(), key=lambda x: -x.count)[:5]:
+                    data.append({"genre": gn.name, "artis": a.name, "lagu": a.count})
+            fig = px.treemap(pd.DataFrame(data), path=["genre", "artis"], values="lagu", height=650)
+            st.plotly_chart(fig)
+            st.caption("Pengelompokan genre: ukuran kotak = jumlah lagu (5 artis teratas per genre).")
+
+    with t2:
+        st.write("BST dibangun dari **judul lagu** (huruf kecil) pada sampel acak. Kunci lebih kecil ke kiri, lebih besar ke kanan.")
+        c1, c2 = st.columns([3, 1])
+        n = c1.slider("Jumlah lagu pada BST", 100, 50_000, 5_000, 100, key="bst_n")
+        if c2.button("Bangun BST", key="bst_build"):
+            idxs = sample_idx(ds.n, n, seed=random.randint(0, 10_000))
+            t0 = time.perf_counter()
+            bst = BST()
+            for i in idxs:
+                bst.insert(ds.tracks_l[i], int(i))
+            st.session_state["bst"] = bst
+            st.session_state["bst_build_time"] = time.perf_counter() - t0
+
+        bst = st.session_state.get("bst")
+        if bst is None:
+            st.info("Klik **Bangun BST** untuk membuat tree.")
+        else:
+            h = bst.height()
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Jumlah node", f"{bst.size:,}")
+            m2.metric("Tinggi BST", h)
+            m3.metric("Tinggi ideal", math.ceil(math.log2(bst.size + 1)))
+            m4.metric("Waktu bangun", ms(st.session_state["bst_build_time"]))
+            st.write("**In-order traversal (20 pertama, otomatis terurut alfabet):**")
+            st.code(" | ".join(bst.inorder(20)), language=None)
+
+            q = st.text_input("Cari judul lagu di BST (persis, tidak peka huruf besar/kecil)", key="bst_q")
+            if q.strip():
+                vals, comps, path = bst.search(q.strip().lower())
+                m1, m2 = st.columns(2)
+                m1.metric("Jumlah perbandingan", comps)
+                m2.metric("Status", "Ditemukan" if vals else "Tidak ditemukan")
+                st.caption("Jalur node yang dikunjungi: " + " → ".join(_esc(p, 25) for p in path[:12]) + (" …" if len(path) > 12 else ""))
+                if vals:
+                    show_rows(ds, vals)
+
+        st.markdown("---")
+        st.subheader("Visualisasi BST kecil")
+        k = st.slider("Jumlah node", 5, 20, 10, key="bst_demo_k")
+        if st.button("Buat contoh BST", key="bst_demo_btn") or "bst_demo" not in st.session_state:
+            demo = BST()
+            for i in sample_idx(ds.n, k, seed=random.randint(0, 10_000)):
+                demo.insert(ds.df["track_name"].iat[int(i)][:20], int(i))
+            st.session_state["bst_demo"] = demo
+        st.graphviz_chart(st.session_state["bst_demo"].to_dot())
+
+
+# =====================================================================
+# 6. MAIN
+# =====================================================================
+PAGES = {
+    "🏠 Home": page_home,
+    "🔎 Music Search": page_search,
+    "📊 Music Sorting": page_sorting,
+    "🌳 Music Tree": page_tree,
+}
+
+
+def main():
+    st.sidebar.title("🎵 Spotify Explorer")
+    page = st.sidebar.radio("Navigasi", list(PAGES))
+    found = find_csv_files(DEFAULT_CSV)
+    if not found:
+        try:
+            found = list(download_from_github(GITHUB_REPO, GITHUB_BRANCH))
+        except Exception as e:
+            local_csv = [os.path.relpath(f, _app_dir()) for f in _walk_files(_app_dir(), (".csv", ".csv.gz"))]
+            st.error("Data Spotify tidak ditemukan.")
+            st.markdown(
+                f"- **Folder app** (`{_app_dir()}`): file CSV yang terlihat → `{local_csv or 'tidak ada'}`\n"
+                f"- **GitHub** (`{GITHUB_REPO}`, branch `{GITHUB_BRANCH}`): {type(e).__name__}: {e}\n\n"
+                "Artinya file `spotify_data_part_1.csv.gz` & `spotify_data_part_2.csv.gz` belum ada di repo GitHub "
+                "(cek halaman repo di browser). Jalankan ulang notebook upload sampai sel verifikasi menampilkan ✅."
+            )
+            st.stop()
+    ds = get_dataset(paths=tuple(found))
+
+    PAGES[page](ds)
+
+
+main()
