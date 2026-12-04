@@ -13,11 +13,16 @@ Letakkan file `spotify_data.csv` di folder yang sama dengan app.py
 (atau upload lewat sidebar -> "Sumber data").
 """
 
+import glob
 import io
+import json
 import math
 import os
 import random
+import re
+import tempfile
 import time
+import urllib.request
 
 import numpy as np
 import pandas as pd
@@ -27,6 +32,13 @@ import streamlit as st
 st.set_page_config(page_title="Spotify Data Explorer", page_icon="🎵", layout="wide")
 
 DEFAULT_CSV = "spotify_data.csv"
+PART_PATTERN = "spotify_data_part_*.csv*"   # .csv atau .csv.gz
+GITHUB_REPO = "naurafitriaramadhanii/Data-Structures-and-Algorithms"  # fallback: unduh data dari repo ini
+GITHUB_BRANCH = "main"
+# urutan kolom file asli (dipakai jika salah satu part tidak punya header)
+ALL_COLS = ["idx", "artist_name", "track_name", "track_id", "popularity", "year", "genre",
+            "danceability", "energy", "key", "loudness", "mode", "speechiness", "acousticness",
+            "instrumentalness", "liveness", "valence", "tempo", "duration_ms", "time_signature"]
 USE_COLS = ["artist_name", "track_name", "popularity", "year", "genre"]
 DISPLAY_COLS = ["track_name", "artist_name", "genre", "year", "popularity"]
 
@@ -74,21 +86,126 @@ def _clean(df: pd.DataFrame) -> pd.DataFrame:
     return df.reset_index(drop=True)
 
 
-@st.cache_resource(show_spinner="Memuat dataset & menyiapkan struktur data (sekali saja)...")
-def get_dataset(path: str, file_bytes: bytes = None) -> Dataset:
-    if file_bytes is not None:
-        raw = pd.read_csv(io.BytesIO(file_bytes), usecols=USE_COLS)
+def _read_part(src) -> pd.DataFrame:
+    """Baca satu file CSV. Jika file tidak punya header (mis. part 2), kolom diberi nama manual."""
+    def rewind():
+        if hasattr(src, "seek"):
+            src.seek(0)
+
+    head = pd.read_csv(src, nrows=0)
+    rewind()
+    if all(c in head.columns for c in USE_COLS):
+        df = pd.read_csv(src, usecols=USE_COLS)
     else:
-        raw = pd.read_csv(path, usecols=USE_COLS)
+        df = pd.read_csv(src, header=None, names=ALL_COLS[: len(head.columns)], usecols=USE_COLS)
+    return df
+
+
+@st.cache_resource(show_spinner="Memuat dataset & menyiapkan struktur data (sekali saja)...")
+def get_dataset(paths: tuple = (), files: tuple = ()) -> Dataset:
+    """paths = tuple path file; files = tuple bytes (hasil upload). Semua part digabung."""
+    parts = [_read_part(p) for p in paths] + [_read_part(io.BytesIO(b)) for b in files]
+    raw = pd.concat(parts, ignore_index=True)
     return Dataset(_clean(raw))
 
 
-def resolve_path(path: str):
-    here = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else "."
-    for p in (path, os.path.join(here, path)):
-        if os.path.exists(p):
-            return p
-    return None
+def _natural_key(p):
+    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", str(p))]
+
+
+def _app_dir():
+    return os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
+
+
+def _walk_files(base, suffix):
+    """Telusuri semua subfolder (kecuali folder tersembunyi / virtualenv)."""
+    skip = {"node_modules", "site-packages", "venv", "env", "__pycache__"}
+    for root, dirs, files in os.walk(base):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in skip]
+        for f in files:
+            if f.lower().endswith(suffix):
+                yield os.path.join(root, f)
+
+
+def notebook_csv_names(base):
+    """Baca semua file .ipynb di repo, ambil nama file CSV (spotify*.csv) yang disebut di dalam sel-selnya."""
+    names = set()
+    for nb_path in _walk_files(base, ".ipynb"):
+        try:
+            with open(nb_path, encoding="utf-8") as f:
+                nb = json.load(f)
+        except Exception:
+            continue
+        for cell in nb.get("cells", []):
+            src = cell.get("source", "")
+            src = "".join(src) if isinstance(src, list) else src
+            src = src.replace("\\", "/")
+            for m in re.findall(r"[\w.\-]+\.csv(?:\.gz)?", src, flags=re.I):
+                if "spotify" in m.lower():
+                    names.add(m.lower())
+    return names
+
+
+def find_csv_files(path: str):
+    """Urutan pencarian: (1) path/pola dari sidebar, (2) nama file yang disebut di ipynb,
+    (3) spotify_data_part_*.csv di semua subfolder, (4) spotify_data.csv di semua subfolder."""
+    here = _app_dir()
+    bases = [".", here]
+
+    # (1) path / pola yang diketik di sidebar
+    for base in bases:
+        cand = os.path.join(base, path)
+        if any(ch in path for ch in "*?["):
+            hits = sorted(glob.glob(cand), key=_natural_key)
+            if hits:
+                return hits
+        elif os.path.isfile(cand):
+            return [cand]
+
+    all_csv = list(dict.fromkeys(os.path.abspath(f) for b in bases for f in _walk_files(b, (".csv", ".csv.gz"))))
+
+    # (2) nama file yang disebut di notebook
+    wanted = notebook_csv_names(here)
+    hits = [f for f in all_csv if os.path.basename(f).lower() in wanted]
+    parts = [f for f in hits if "part" in os.path.basename(f).lower()]
+    if parts or hits:
+        return sorted(parts or hits, key=_natural_key)
+
+    # (3) & (4) pola standar
+    parts = [f for f in all_csv if re.fullmatch(r"spotify_data_part_\d+\.csv(\.gz)?", os.path.basename(f).lower())]
+    if parts:
+        return sorted(parts, key=_natural_key)
+    single = [f for f in all_csv if os.path.basename(f).lower() in (DEFAULT_CSV, DEFAULT_CSV + ".gz")]
+    return single
+
+
+@st.cache_resource(show_spinner="Mengunduh data dari GitHub...")
+def download_from_github(repo: str, branch: str):
+    """Fallback: cari file spotify*.csv di repo GitHub lalu unduh ke folder sementara.
+    Jika tidak ada file, raise error (hasil kosong TIDAK di-cache)."""
+    api = f"https://api.github.com/repos/{repo}/git/trees/{branch}?recursive=1"
+    req = urllib.request.Request(api, headers={"User-Agent": "spotify-streamlit-app"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        tree = json.load(r)["tree"]
+    blobs = [t["path"] for t in tree if t["type"] == "blob"]
+    paths = [p for p in blobs if re.search(r"spotify.*\.csv(\.gz)?$", p, re.I)]
+    if not paths:
+        raise FileNotFoundError(
+            f"Repo '{repo}' branch '{branch}' berisi {len(blobs)} file tetapi tidak ada spotify*.csv. "
+            f"File yang terlihat: {', '.join(blobs[:12]) or '(kosong)'}"
+        )
+    parts = [p for p in paths if "part" in os.path.basename(p).lower()]
+    chosen = sorted(parts or paths, key=_natural_key)
+    out_dir = os.path.join(tempfile.gettempdir(), "spotify_data_cache")
+    os.makedirs(out_dir, exist_ok=True)
+    local = []
+    for rel in chosen:
+        dest = os.path.join(out_dir, os.path.basename(rel))
+        if not os.path.exists(dest):
+            url = f"https://raw.githubusercontent.com/{repo}/{branch}/{rel}"
+            urllib.request.urlretrieve(url, dest)
+        local.append(dest)
+    return tuple(local)
 
 
 # =====================================================================
@@ -907,17 +1024,30 @@ def main():
     st.sidebar.title("🎵 Spotify Explorer")
     page = st.sidebar.radio("Navigasi", list(PAGES))
     with st.sidebar.expander("⚙️ Sumber data"):
-        path = st.text_input("Path file CSV", DEFAULT_CSV)
-        up = st.file_uploader("…atau upload CSV", type="csv")
+        path = st.text_input("Path / pola file CSV", DEFAULT_CSV,
+                             help="Kosongkan/biarkan default: app otomatis mencari data (lewat notebook .ipynb, subfolder, atau GitHub).")
+        ups = st.file_uploader("…atau upload CSV (boleh banyak part)", type="csv", accept_multiple_files=True)
 
-    if up is not None:
-        ds = get_dataset("upload", up.getvalue())
+    if ups:
+        ds = get_dataset(files=tuple(u.getvalue() for u in ups))
     else:
-        real = resolve_path(path)
-        if real is None:
-            st.error(f"File `{path}` tidak ditemukan. Letakkan di folder yang sama dengan app.py atau upload lewat sidebar.")
-            st.stop()
-        ds = get_dataset(real)
+        found = find_csv_files(path)
+        if not found:
+            try:
+                found = list(download_from_github(GITHUB_REPO, GITHUB_BRANCH))
+            except Exception as e:
+                local_csv = [os.path.relpath(f, _app_dir()) for f in _walk_files(_app_dir(), (".csv", ".csv.gz"))]
+                st.error("Data Spotify tidak ditemukan.")
+                st.markdown(
+                    f"- **Folder app** (`{_app_dir()}`): file CSV yang terlihat → `{local_csv or 'tidak ada'}`\n"
+                    f"- **GitHub** (`{GITHUB_REPO}`, branch `{GITHUB_BRANCH}`): {type(e).__name__}: {e}\n\n"
+                    "Artinya file `spotify_data_part_1.csv.gz` & `spotify_data_part_2.csv.gz` belum ada di repo GitHub "
+                    "(cek halaman repo di browser). Jalankan ulang notebook upload sampai sel verifikasi menampilkan ✅, "
+                    "atau upload CSV lewat sidebar."
+                )
+                st.stop()
+        ds = get_dataset(paths=tuple(found))
+        st.sidebar.caption("Data: " + ", ".join(os.path.basename(f) for f in found))
 
     PAGES[page](ds)
 
