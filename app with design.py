@@ -79,7 +79,7 @@ CSS = """
 .block-container{ padding-top:2.6rem; padding-bottom:4rem; }
 
 /* ---------- Judul ---------- */
-.stApp h1{ font-size:2.7rem; font-weight:800; line-height:1.1; }
+.stApp h1{ font-size:2.7rem; font-weight:800; line-height:1.1; padding-bottom:.2rem; }
 .stApp h1::after{
   content:""; display:block; width:88px; height:6px; margin-top:.7rem; border-radius:99px;
   background:linear-gradient(90deg,var(--lav),var(--rose),var(--sun));
@@ -94,25 +94,28 @@ hr{ border-color:var(--glass-bd) !important; }
   border-right:1px solid var(--glass-bd);
   backdrop-filter:blur(18px);
 }
-[data-testid="stSidebar"] h1{ font-size:1.55rem; }
+/* semua tulisan di sidebar = putih */
+[data-testid="stSidebar"] *{ color:#FFFFFF !important; }
+[data-testid="stSidebar"] h1{ font-size:1.55rem; padding-bottom:.2rem; }
 [data-testid="stSidebar"] h1::after{ width:56px; height:5px; }
 [data-testid="stSidebar"] [role="radiogroup"]{ gap:.45rem; }
-[data-testid="stSidebar"] [role="radiogroup"] > label{
-  width:100%; padding:.6rem 1.1rem; border-radius:999px;
+[data-testid="stSidebar"] [role="radiogroup"] label{
+  width:100%; padding:.6rem 1.1rem; border-radius:999px; cursor:pointer;
   background:var(--glass); border:1px solid var(--glass-bd);
   transition:background .2s, transform .2s, box-shadow .2s;
 }
-[data-testid="stSidebar"] [role="radiogroup"] > label > div:first-child{ display:none; }
-[data-testid="stSidebar"] [role="radiogroup"] > label:hover{
-  background:rgba(221,170,255,.16); transform:translateX(3px);
+/* sembunyikan bulatan radio bawaan */
+[data-testid="stSidebar"] [role="radiogroup"] label > div:first-child,
+[data-testid="stSidebar"] [data-baseweb="radio"] > div:first-child{ display:none !important; }
+[data-testid="stSidebar"] [role="radiogroup"] label:hover{
+  background:rgba(221,170,255,.18); transform:translateX(3px);
 }
-[data-testid="stSidebar"] [role="radiogroup"] > label:has(input:checked){
-  background:var(--lime); border-color:var(--lime);
-  box-shadow:0 8px 26px rgba(210,242,106,.28);
+[data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked){
+  background:linear-gradient(90deg, var(--plum), var(--purple));
+  border-color:var(--lav);
+  box-shadow:0 8px 26px rgba(221,170,255,.30);
 }
-[data-testid="stSidebar"] [role="radiogroup"] > label:has(input:checked) p{
-  color:var(--ink) !important; font-weight:700;
-}
+[data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) p{ font-weight:700; }
 
 /* ---------- Kartu metrik ---------- */
 [data-testid="stMetric"]{
@@ -123,8 +126,9 @@ hr{ border-color:var(--glass-bd) !important; }
   backdrop-filter:blur(14px);
 }
 [data-testid="stMetricLabel"] p{ color:var(--lav); font-weight:600; font-size:.9rem; }
-[data-testid="stMetricValue"]{
-  font-family:'Syne',sans-serif; font-weight:700; color:var(--cream); font-size:1.75rem;
+[data-testid="stMetricValue"], [data-testid="stMetricValue"] > div{
+  font-family:'Syne',sans-serif; font-weight:700; color:var(--cream); font-size:1.5rem;
+  white-space:nowrap; overflow:visible !important; text-overflow:clip !important;
 }
 
 /* ---------- Tombol ---------- */
@@ -209,7 +213,7 @@ hr{ border-color:var(--glass-bd) !important; }
 
 @media (max-width:640px){
   .stApp h1{ font-size:2rem; }
-  [data-testid="stMetricValue"]{ font-size:1.4rem; }
+  [data-testid="stMetricValue"], [data-testid="stMetricValue"] > div{ font-size:1.3rem; }
 }
 """
 
