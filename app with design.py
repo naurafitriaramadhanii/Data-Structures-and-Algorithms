@@ -10,10 +10,12 @@ Cara menjalankan:
     streamlit run app.py
 
 Letakkan file `spotify_data.csv` di folder yang sama dengan app.py
-(atau upload lewat sidebar -> "Sumber data").
+Salin juga `config.toml` ke folder `.streamlit/` (di sebelah app.py) agar
+slider, checkbox, dan widget bawaan Streamlit ikut berwarna hijau sage.
 """
 
 import glob
+import html as _html
 import io
 import json
 import math
@@ -22,6 +24,7 @@ import random
 import re
 import tempfile
 import time
+import urllib.parse
 import urllib.request
 
 import numpy as np
@@ -31,7 +34,8 @@ import plotly.graph_objects as go
 import plotly.io as pio
 import streamlit as st
 
-st.set_page_config(page_title="Spotify Data Explorer", page_icon="🎵", layout="wide")
+st.set_page_config(page_title="Spotify Data Explorer", page_icon="🎵", layout="wide",
+                   initial_sidebar_state="collapsed")
 
 DEFAULT_CSV = "spotify_data.csv"
 PART_PATTERN = "spotify_data_part_*.csv*"   # .csv atau .csv.gz
@@ -51,153 +55,252 @@ MASK = (1 << SHIFT) - 1
 BIG = 1 << 20  # dipakai untuk membalik urutan (descending)
 
 
-
 # =====================================================================
-# 0. TEMA TAMPILAN (dark fantasy: hitam-cokelat, emas, teal, oranye)
+# 0. TEMA TAMPILAN: krem + hijau sage (gaya "playlist" dengan piringan hitam)
 # =====================================================================
-GOLD, GOLD2, TEAL, ORANGE, CREAM, BROWN = "#e8b04a", "#f6d58a", "#2fc4b8", "#e07a2a", "#e0d4b8", "#5a4326"
+BG, CREAM, CARD = "#efecd9", "#f7f5e6", "#909874"
+SAGE, SAGE_D, OLIVE, INK, WHITE = "#a3aa83", "#8d9572", "#5f6647", "#3f4430", "#fffdf2"
+FONT = "Montserrat, 'Segoe UI', Arial, sans-serif"
+GRID = "rgba(95,102,71,0.16)"
 
-pio.templates["fantasy"] = go.layout.Template(layout=go.Layout(
+pio.templates["sage"] = go.layout.Template(layout=go.Layout(
     paper_bgcolor="rgba(0,0,0,0)",
-    plot_bgcolor="rgba(20,14,10,0.55)",
-    font=dict(color=CREAM, family="Lato, Georgia, sans-serif"),
-    colorway=[GOLD, TEAL, ORANGE, "#8fd694", "#c9738b", "#7aa7e0", "#d9c27a"],
-    xaxis=dict(gridcolor="rgba(232,176,74,0.12)", linecolor=BROWN, zerolinecolor="rgba(232,176,74,0.2)"),
-    yaxis=dict(gridcolor="rgba(232,176,74,0.12)", linecolor=BROWN, zerolinecolor="rgba(232,176,74,0.2)"),
-    title=dict(font=dict(family="Cinzel, Georgia, serif", color=GOLD2)),
-    legend=dict(bgcolor="rgba(0,0,0,0)"),
+    plot_bgcolor="rgba(247,245,230,0.65)",
+    font=dict(color=INK, family=FONT),
+    colorway=["#8d9572", "#5f6647", "#b59f6b", "#a8776a", "#6f8a8f", "#7d6f8f", "#a3aa83", "#8a7a52"],
+    xaxis=dict(gridcolor=GRID, linecolor=SAGE, zerolinecolor=GRID, tickfont=dict(color=INK)),
+    yaxis=dict(gridcolor=GRID, linecolor=SAGE, zerolinecolor=GRID, tickfont=dict(color=INK)),
+    title=dict(font=dict(family=FONT, color=OLIVE, size=17)),
+    legend=dict(bgcolor="rgba(0,0,0,0)", font=dict(color=INK)),
+    hoverlabel=dict(bgcolor=SAGE_D, font=dict(color=WHITE, family=FONT)),
 ))
-pio.templates.default = "plotly_dark+fantasy"
-px.defaults.template = "plotly_dark+fantasy"
+pio.templates.default = "sage"
+px.defaults.template = "sage"
+
+# bunga magnolia dekoratif (SVG -> data URI, dipakai di hero & footer)
+_FLOWER_SVG = (
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 200'>"
+    "<g fill='#f4f4f0' stroke='#6f6f69' stroke-width='1.4'>"
+    + "".join(f"<ellipse cx='100' cy='58' rx='22' ry='46' transform='rotate({a} 100 100)'/>"
+              for a in (0, 60, 120, 180, 240, 300))
+    + "</g><g fill='#e3e3dc' stroke='#6f6f69' stroke-width='1.2'>"
+    + "".join(f"<ellipse cx='100' cy='72' rx='16' ry='32' transform='rotate({a} 100 100)'/>"
+              for a in (30, 90, 150, 210, 270, 330))
+    + "</g><circle cx='100' cy='100' r='9' fill='#b8aa7a'/></svg>"
+)
+FLOWER_URI = "data:image/svg+xml;utf8," + urllib.parse.quote(_FLOWER_SVG)
 
 CSS = """
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Cinzel:wght@500;700;900&family=Lato:wght@300;400;700&display=swap');
-:root{--gold:#e8b04a;--gold2:#f6d58a;--teal:#2fc4b8;--orange:#e07a2a;--cream:#e0d4b8;--brown:#5a4326;}
-.stApp{
-  background:
-    radial-gradient(1100px 520px at 12% -6%, rgba(32,150,146,.42), transparent 62%),
-    radial-gradient(900px 480px at 98% 0%, rgba(214,92,38,.30), transparent 62%),
-    linear-gradient(180deg,#0d0a08 0%,#0b0907 45%,#080605 100%);
-  background-attachment: fixed; color: var(--cream); font-family:'Lato',Georgia,sans-serif;
-}
+@import url('https://fonts.googleapis.com/css2?family=Montserrat:wght@500;600;700;800;900&display=swap');
+:root{--bg:#efecd9;--cream:#f7f5e6;--card:#909874;--sage:#a3aa83;--sage-d:#8d9572;--olive:#5f6647;--ink:#3f4430;--white:#fffdf2;}
+
+/* ---------- dasar ---------- */
+.stApp{background:radial-gradient(900px 420px at 100% 0%,rgba(163,170,131,.22),transparent 65%),var(--bg);color:var(--ink);}
+.stApp,.stApp p,.stApp li,.stApp label,.stApp button,.stApp input,.stApp textarea,.stApp h1,.stApp h2,.stApp h3,.stApp h4,
+[data-testid="stMetricValue"],[data-testid="stMetricLabel"],[data-baseweb="tab"],[data-baseweb="select"] div,
+[data-testid="stSliderThumbValue"],[data-testid="stTickBarMin"],[data-testid="stTickBarMax"],[data-testid="stCaptionContainer"]{
+  font-family:'Montserrat','Segoe UI',Arial,sans-serif;}
+.stMarkdown p,.stMarkdown li,label,.stApp label p{color:var(--ink);}
+[data-testid="stCaptionContainer"],[data-testid="stCaptionContainer"] p{color:#7d8564 !important;}
 [data-testid="stHeader"]{background:transparent;}
-.block-container{padding-top:2.2rem;max-width:1200px;}
-h1,h2,h3,h4{font-family:'Cinzel',Georgia,serif !important;color:var(--gold) !important;letter-spacing:.04em;}
-h2,h3{border-bottom:1px solid rgba(232,176,74,.25);padding-bottom:.35rem;}
-.stMarkdown p,.stMarkdown li,label,[data-testid="stCaptionContainer"]{color:var(--cream);}
-[data-testid="stCaptionContainer"]{color:#a89a78 !important;}
-hr{border-color:rgba(232,176,74,.3) !important;}
+[data-testid="stSidebar"],[data-testid="stSidebarCollapsedControl"],[data-testid="collapsedControl"]{display:none !important;}
+#MainMenu,footer{visibility:hidden;}
+.block-container{max-width:1180px;padding-top:1.6rem;}
+hr{border-color:rgba(141,149,114,.45) !important;}
+h1,h2,h3,h4{font-weight:900 !important;text-transform:uppercase;letter-spacing:.04em;color:var(--sage-d) !important;}
+[data-testid="stHeading"] h2,[data-testid="stHeading"] h3{font-size:1.3rem !important;border-bottom:3px solid var(--sage-d);display:inline-block;padding-bottom:.18rem;}
 
-/* sidebar */
-[data-testid="stSidebar"]{background:linear-gradient(180deg,#130e0a,#0a0806);border-right:1px solid var(--brown);}
-[data-testid="stSidebar"] [role="radiogroup"] label{padding:.45rem .7rem;border-radius:4px;border:1px solid transparent;border-left:3px solid transparent;transition:.2s;}
-[data-testid="stSidebar"] [role="radiogroup"] label:hover{border-color:var(--brown);background:rgba(232,176,74,.07);}
-[data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked){background:linear-gradient(90deg,rgba(232,176,74,.22),transparent);border-left:3px solid var(--gold);}
-.brand{font-family:'Cinzel',Georgia,serif;font-weight:900;font-size:1.9rem;line-height:1;text-align:center;padding:.4rem 0 .2rem;
-  background:linear-gradient(180deg,#fff0c4,#e8b04a 55%,#a8681f);-webkit-background-clip:text;background-clip:text;color:transparent;}
-.brand small{display:block;font-size:.62rem;letter-spacing:.45em;margin-top:.35rem;-webkit-text-fill-color:#cdbb8a;color:#cdbb8a;font-weight:500;}
-.brand-line{height:1px;margin:.7rem 0 1rem;background:linear-gradient(90deg,transparent,var(--gold),transparent);}
+/* ---------- navigasi atas (radio horizontal) ---------- */
+[data-testid="stRadio"] [role="radiogroup"]{gap:.4rem 1.7rem;flex-wrap:wrap;}
+[data-testid="stRadio"] label{margin:0;padding:.35rem 0;cursor:pointer;border-bottom:3px solid transparent;}
+[data-testid="stRadio"] label[data-baseweb="radio"]>div:first-child{display:none;}
+[data-testid="stRadio"] label p{font-weight:800;font-size:.84rem;letter-spacing:.07em;text-transform:uppercase;color:var(--sage-d);}
+[data-testid="stRadio"] label:hover p{color:var(--olive);}
+[data-testid="stRadio"] label:has(input:checked){border-bottom-color:var(--olive);}
+[data-testid="stRadio"] label:has(input:checked) p{color:var(--olive);}
 
-/* hero */
-.hero{position:relative;overflow:hidden;border:1px solid var(--brown);border-radius:8px;padding:40px 46px;margin-bottom:26px;
-  background:radial-gradient(620px 300px at 10% 0%,rgba(47,196,184,.45),transparent 65%),
-             radial-gradient(520px 300px at 100% 100%,rgba(224,100,40,.42),transparent 60%),
-             linear-gradient(135deg,#0f1a1a 0%,#120d09 55%,#1c0f08 100%);
-  box-shadow:0 0 0 1px #000 inset,0 10px 40px rgba(0,0,0,.6);}
-.hero::after{content:"";position:absolute;inset:0;pointer-events:none;background:repeating-linear-gradient(115deg,rgba(255,255,255,.022) 0 2px,transparent 2px 14px);}
-.hero-title{font-family:'Cinzel',Georgia,serif;font-weight:900;font-size:3.1rem;line-height:1.05;position:relative;z-index:1;
-  background:linear-gradient(180deg,#fff0c4,#e8b04a 55%,#a8681f);-webkit-background-clip:text;background-clip:text;color:transparent;filter:drop-shadow(0 3px 6px rgba(0,0,0,.75));}
-.hero-sub{font-family:'Cinzel',Georgia,serif;letter-spacing:.35em;font-size:.78rem;color:#cdbb8a;text-transform:uppercase;margin-top:.6rem;position:relative;z-index:1;}
-.hero-badge{display:inline-block;margin-top:1.3rem;padding:.55rem 1.5rem;font-family:'Cinzel',Georgia,serif;font-weight:700;letter-spacing:.1em;font-size:.85rem;text-transform:uppercase;
-  color:#2a1405;background:linear-gradient(180deg,#f7c25a,#e07a2a);border:2px solid var(--gold2);border-radius:3px;box-shadow:0 0 0 1px #6b3a0c,0 4px 16px rgba(224,122,42,.4);position:relative;z-index:1;}
-.hero-cards{position:absolute;right:50px;top:50%;transform:translateY(-50%);display:flex;z-index:1;}
-.hcard{width:98px;height:134px;margin-left:-10px;border:2px solid var(--gold);border-radius:8px;display:flex;flex-direction:column;align-items:center;justify-content:center;
-  background:linear-gradient(160deg,#245250,#10201f);box-shadow:0 10px 24px rgba(0,0,0,.6),0 0 22px rgba(47,196,184,.28);
-  font-family:'Cinzel',Georgia,serif;color:var(--gold2);font-size:.62rem;letter-spacing:.18em;}
-.hcard .ic{font-size:2rem;margin-bottom:8px;}
-.hcard:nth-child(1){transform:rotate(-12deg) translateY(8px);}
-.hcard:nth-child(2){transform:rotate(-2deg);z-index:2;}
-.hcard:nth-child(3){transform:rotate(9deg) translateY(6px);}
-@media(max-width:1000px){.hero-cards{display:none;}.hero-title{font-size:2.1rem;}.hero{padding:28px 24px;}}
+.brand{display:flex;align-items:center;justify-content:flex-end;gap:14px;}
+.brand-text{text-align:right;font-weight:800;font-size:.78rem;letter-spacing:.06em;line-height:1.25;color:var(--sage-d);text-transform:uppercase;}
+.brand-text small{display:block;font-weight:700;font-size:.66rem;color:#7d8564;}
 
-/* intro / lore */
-.lore{border-left:3px solid var(--gold);padding:.2rem 0 .2rem 1.2rem;margin:.4rem 0 1.4rem;}
-.lore-title{font-family:'Cinzel',Georgia,serif;font-size:1.8rem;font-weight:700;color:var(--gold2);}
-.lore-title b{color:var(--gold);}
-.lore p{max-width:760px;font-size:1.02rem;line-height:1.65;color:var(--cream);}
-.chip{display:inline-block;margin:.2rem .4rem .2rem 0;padding:.28rem .9rem;border:1px solid var(--gold);border-radius:20px;font-family:'Cinzel',Georgia,serif;font-size:.72rem;letter-spacing:.12em;color:var(--gold2);background:rgba(232,176,74,.08);}
+/* ---------- piringan hitam ---------- */
+.disc{position:relative;border-radius:50%;background:repeating-radial-gradient(circle at 50% 50%,#0c0c0c 0 2px,#1d1d1d 2px 3.5px);}
+.disc::before{content:"";position:absolute;inset:0;border-radius:50%;
+  background:conic-gradient(from 25deg,transparent 0 18%,rgba(255,255,255,.16) 24%,transparent 30% 68%,rgba(255,255,255,.12) 74%,transparent 80%);}
+.disc::after{content:"";position:absolute;left:50%;top:50%;width:36%;height:36%;transform:translate(-50%,-50%);border-radius:50%;
+  background:radial-gradient(circle,#efecd9 0 4%,#a3aa83 5% 62%,#8d9572 63% 100%);box-shadow:0 0 0 3px rgba(255,255,255,.1);}
+.avatar{width:62px;height:62px;border:3px solid var(--sage-d);box-shadow:0 4px 12px rgba(63,68,48,.3);}
 
-/* metric cards */
-[data-testid="stMetric"]{background:linear-gradient(160deg,rgba(30,22,14,.94),rgba(14,10,7,.94));border:1px solid var(--brown);border-radius:6px;padding:14px 18px;
-  box-shadow:0 0 0 1px rgba(0,0,0,.6) inset,0 6px 22px rgba(0,0,0,.5),0 0 18px rgba(47,196,184,.08);}
-[data-testid="stMetricLabel"] p{font-family:'Cinzel',Georgia,serif;color:#b9a678 !important;font-size:.78rem;text-transform:uppercase;letter-spacing:.12em;}
-[data-testid="stMetricValue"]{font-family:'Cinzel',Georgia,serif;color:var(--gold2);}
+/* ---------- hero ---------- */
+.hero{position:relative;overflow:hidden;min-height:290px;padding:34px 40px 34px 290px;margin:14px 0 30px;display:flex;align-items:center;}
+.vinyl{position:absolute;left:-130px;top:50%;width:350px;height:350px;margin-top:-175px;box-shadow:0 12px 30px rgba(40,44,30,.35);animation:spin 22s linear infinite;}
+@keyframes spin{to{transform:rotate(360deg);}}
+.ring{position:absolute;left:-165px;top:50%;width:430px;height:430px;margin-top:-215px;border-radius:50%;border:8px solid #c6caac;
+  border-left-color:transparent;border-bottom-color:transparent;transform:rotate(-35deg);}
+.ctls{position:absolute;left:20px;bottom:18px;display:flex;gap:10px;z-index:2;}
+.ctls span{width:44px;height:44px;border-radius:12px;background:var(--sage-d);color:var(--white);display:flex;align-items:center;justify-content:center;
+  font-size:1.05rem;box-shadow:0 4px 0 rgba(95,102,71,.3);}
+.flower{position:absolute;right:-14px;bottom:-34px;width:190px;height:190px;background:url("__FLOWER__") center/contain no-repeat;opacity:.92;pointer-events:none;}
+.hero-body{position:relative;z-index:1;max-width:640px;}
+.hero-title{font-weight:900;font-size:3rem;line-height:1.05;text-transform:uppercase;letter-spacing:.02em;color:var(--sage-d);}
+.hero-line{height:4px;width:100%;max-width:420px;background:var(--sage-d);border-radius:4px;margin:.55rem 0 .9rem;}
+.hero-sub{font-weight:700;font-size:.82rem;letter-spacing:.14em;text-transform:uppercase;color:#7d8564;}
+.pill{display:inline-flex;align-items:center;gap:10px;margin-top:1.3rem;padding:8px 10px 8px 16px;border-radius:999px;background:var(--sage);box-shadow:0 4px 0 rgba(95,102,71,.25);}
+.pill-ic{color:var(--white);font-weight:900;}
+.pill-in{background:var(--cream);color:var(--sage-d);border-radius:999px;padding:6px 18px;font-weight:800;font-size:.8rem;letter-spacing:.05em;text-transform:uppercase;}
+@media(max-width:900px){.vinyl,.ring,.ctls{display:none;}.hero{padding:22px 10px;min-height:0;}.hero-title{font-size:2.1rem;}.flower{width:110px;height:110px;}}
 
-/* buttons */
-.stButton>button{font-family:'Cinzel',Georgia,serif;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#2a1405;
-  background:linear-gradient(180deg,#f7c25a,#e07a2a);border:2px solid var(--gold2);border-radius:4px;box-shadow:0 0 0 1px #6b3a0c,0 4px 14px rgba(224,122,42,.35);transition:.15s;}
-.stButton>button p{color:#2a1405 !important;font-weight:700;}
-.stButton>button:hover{filter:brightness(1.12);transform:translateY(-1px);border-color:#fff1c2;color:#2a1405;}
+/* ---------- kartu metrik ---------- */
+[data-testid="stMetric"]{background:var(--card);border-radius:24px;padding:16px 20px;
+  box-shadow:0 5px 0 rgba(95,102,71,.28),inset 0 0 0 3px rgba(255,255,255,.12);}
+[data-testid="stMetricLabel"] p{color:#eef0dc !important;text-transform:uppercase;letter-spacing:.08em;font-size:.72rem;font-weight:700;}
+[data-testid="stMetricValue"],[data-testid="stMetricValue"] div{color:var(--white) !important;font-weight:800;}
 
-/* tabs */
-button[data-baseweb="tab"]{font-family:'Cinzel',Georgia,serif;letter-spacing:.05em;}
-button[data-baseweb="tab"] p{color:#b9a678;}
-button[data-baseweb="tab"][aria-selected="true"] p{color:var(--gold2);}
-[data-baseweb="tab-highlight"]{background:var(--gold) !important;}
-[data-baseweb="tab-border"]{background:rgba(90,67,38,.6) !important;}
+/* ---------- kartu playlist ---------- */
+.pl{display:flex;align-items:center;gap:22px;margin:0 0 14px;}
+.pl-card{flex:1.7;display:flex;align-items:center;gap:16px;background:var(--card);border-radius:24px;padding:12px 20px;color:var(--white);
+  box-shadow:0 5px 0 rgba(95,102,71,.28);}
+.pl-card.sel{outline:3px solid #b7bd99;outline-offset:3px;}
+.pl-thumb{flex:0 0 56px;height:56px;border-radius:12px;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:1.25rem;color:var(--olive);
+  background:linear-gradient(145deg,#efecd9,#c9cdb0);border:3px solid #d8dbc2;}
+.pl-title{font-weight:800;font-size:1.02rem;text-transform:uppercase;letter-spacing:.02em;line-height:1.15;color:var(--white);}
+.pl-sub{font-weight:600;font-size:.74rem;text-transform:uppercase;letter-spacing:.04em;color:#e6e9d3;margin-top:3px;}
+.pl-note{flex:1;font-weight:800;font-size:.72rem;text-transform:uppercase;letter-spacing:.04em;line-height:1.35;color:var(--sage-d);}
+@media(max-width:900px){.pl{flex-direction:column;align-items:stretch;gap:6px;}.pl-card{flex:none;}}
 
-/* inputs, expander, alerts, code, tables */
-[data-baseweb="input"],[data-baseweb="base-input"],[data-baseweb="select"]>div,[data-baseweb="textarea"]{background:#15100b !important;border-color:var(--brown) !important;}
-input,textarea{color:var(--cream) !important;}
-[data-testid="stExpander"]{border:1px solid var(--brown);border-radius:6px;background:rgba(18,13,9,.7);}
-[data-testid="stAlert"]{background:rgba(20,70,70,.35);border:1px solid rgba(47,196,184,.45);border-radius:6px;}
-[data-testid="stCode"] pre,pre{background:#100b08 !important;border:1px solid var(--brown);color:var(--cream) !important;}
-[data-testid="stDataFrame"]{border:1px solid var(--brown);border-radius:6px;}
-[data-testid="stFileUploader"] section{background:#15100b;border:1px dashed var(--brown);}
+/* ---------- tabel ---------- */
+.tbl-wrap{max-height:470px;overflow:auto;border-radius:22px;background:var(--cream);border:2px solid var(--sage);margin:.3rem 0 .8rem;}
+.tbl-wrap table{width:100%;border-collapse:collapse;font-size:.86rem;color:var(--ink);}
+.tbl-wrap th{position:sticky;top:0;background:var(--sage-d);color:var(--white);text-align:left;padding:10px 14px;font-weight:800;
+  text-transform:uppercase;letter-spacing:.06em;font-size:.72rem;white-space:nowrap;}
+.tbl-wrap td{padding:8px 14px;border-bottom:1px solid rgba(141,149,114,.22);}
+.tbl-wrap tr:nth-child(even) td{background:rgba(163,170,131,.16);}
+.tbl-wrap tr:hover td{background:rgba(163,170,131,.32);}
 
-/* footer */
-.footer-band{margin-top:42px;padding:28px 20px;text-align:center;border-radius:8px;border:1px solid #1d5b58;
-  background:linear-gradient(180deg,rgba(18,90,88,.55),rgba(8,40,40,.65));box-shadow:0 0 30px rgba(47,196,184,.12);}
-.footer-band .ft{font-family:'Cinzel',Georgia,serif;color:var(--gold2);font-size:1.25rem;font-weight:700;letter-spacing:.05em;}
-.footer-band p{color:#a8d8d3 !important;font-size:.85rem;margin:.4rem 0 0;}
+/* ---------- tombol ---------- */
+.stButton>button{font-weight:800;letter-spacing:.07em;text-transform:uppercase;color:var(--white);background:var(--sage-d);
+  border:none;border-radius:16px;padding:.55rem 1.3rem;box-shadow:0 4px 0 rgba(95,102,71,.35);transition:.15s;}
+.stButton>button p{color:var(--white) !important;font-weight:800;}
+.stButton>button:hover{background:var(--olive);transform:translateY(-1px);color:var(--white);}
+.stButton>button:active{transform:translateY(2px);box-shadow:0 1px 0 rgba(95,102,71,.35);}
+
+/* ---------- tab ---------- */
+button[data-baseweb="tab"]{background:transparent;}
+button[data-baseweb="tab"] p{color:var(--sage-d);font-weight:800;text-transform:uppercase;letter-spacing:.06em;font-size:.8rem;}
+button[data-baseweb="tab"]:hover p{color:var(--olive);}
+button[data-baseweb="tab"][aria-selected="true"] p{color:var(--olive);}
+[data-baseweb="tab-highlight"]{background:var(--olive) !important;height:3px !important;}
+[data-baseweb="tab-border"]{background:rgba(141,149,114,.35) !important;}
+
+/* ---------- input, select, slider ---------- */
+[data-baseweb="input"]{background:var(--cream) !important;border:2px solid var(--sage) !important;border-radius:999px !important;}
+[data-baseweb="input"]:focus-within{border-color:var(--olive) !important;}
+[data-baseweb="base-input"]{background:transparent !important;}
+input,textarea{color:var(--ink) !important;}
+[data-baseweb="select"]>div{background:var(--cream) !important;border:2px solid var(--sage) !important;border-radius:16px !important;color:var(--ink);}
+[data-baseweb="select"] div,[data-baseweb="select"] span{color:var(--ink);}
+[data-baseweb="popover"] [data-baseweb="menu"],[data-baseweb="popover"] ul{background:var(--cream) !important;}
+[data-baseweb="popover"] li{color:var(--ink) !important;}
+[data-baseweb="popover"] li:hover{background:rgba(163,170,131,.3) !important;}
+[data-testid="stSliderThumbValue"],[data-testid="stTickBarMin"],[data-testid="stTickBarMax"]{color:var(--olive) !important;font-weight:700;}
+[data-testid="stCheckbox"] label p{color:var(--ink);font-weight:600;}
+
+/* ---------- alert, kode, progress, spinner ---------- */
+[data-testid="stAlert"],[data-testid="stAlertContainer"]{background:rgba(144,152,116,.2) !important;border:2px solid var(--sage);border-radius:20px;color:var(--ink);}
+[data-testid="stAlert"] *,[data-testid="stAlertContainer"] *{color:var(--ink) !important;}
+[data-testid="stCode"],[data-testid="stCode"] pre,pre{background:var(--cream) !important;border:2px solid var(--sage);border-radius:20px;color:var(--ink) !important;}
+[data-testid="stCode"] code,[data-testid="stCode"] span{color:var(--ink) !important;}
+[data-testid="stProgress"] [role="progressbar"]>div,.stProgress div[role="progressbar"]>div{background-color:var(--sage-d) !important;}
+[data-testid="stProgress"] [role="progressbar"],.stProgress div[role="progressbar"]{background-color:rgba(141,149,114,.25) !important;}
+[data-testid="stSpinner"] p{color:var(--olive);font-weight:700;}
+
+/* ---------- footer ---------- */
+.footer-band{position:relative;overflow:hidden;margin-top:40px;padding:24px 150px 24px 34px;border-radius:40px;background:var(--sage-d);
+  box-shadow:0 5px 0 rgba(95,102,71,.3);text-align:left;}
+.footer-band .ft{font-weight:900;font-size:1.1rem;letter-spacing:.08em;text-transform:uppercase;color:var(--white);}
+.footer-band p{color:#eef0dc !important;font-weight:600;font-size:.76rem;letter-spacing:.05em;text-transform:uppercase;margin:.35rem 0 0;}
+.footer-band .flower{width:130px;height:130px;right:6px;bottom:-26px;}
 </style>
-"""
+""".replace("__FLOWER__", FLOWER_URI)
 
 
 def inject_css():
     st.markdown(CSS, unsafe_allow_html=True)
 
 
-def hero(title, tagline, badge=None, cards=True):
-    cards_html = ""
-    if cards:
-        cards_html = '<div class="hero-cards">' + "".join(
-            f'<div class="hcard"><span class="ic">{ic}</span>{lb}</div>'
-            for ic, lb in (("🎼", "GENRE"), ("🎤", "ARTIS"), ("🎵", "LAGU"))
-        ) + "</div>"
-    badge_html = f'<div class="hero-badge">{badge}</div>' if badge else ""
+def esc(x):
+    return _html.escape(str(x))
+
+
+def hero(title, tagline, badge=None):
+    badge_html = (f'<div class="pill"><span class="pill-ic">♫</span><span class="pill-in">{esc(badge)}</span></div>'
+                  if badge else "")
     st.markdown(
-        f'<div class="hero"><div class="hero-title">{title}</div>'
-        f'<div class="hero-sub">{tagline}</div>{badge_html}{cards_html}</div>',
+        '<div class="hero"><div class="ring"></div><div class="disc vinyl"></div>'
+        '<div class="ctls"><span>⏸</span><span>▶</span></div><div class="flower"></div>'
+        f'<div class="hero-body"><div class="hero-title">{esc(title)}!</div><div class="hero-line"></div>'
+        f'<div class="hero-sub">{esc(tagline)}</div>{badge_html}</div></div>',
         unsafe_allow_html=True,
     )
 
 
+def brand_html(n):
+    return ('<div class="brand"><div class="brand-text">Spotify Explorer'
+            f'<small>{n:,} lagu · PSDA</small></div><div class="disc avatar"></div></div>')
+
+
 def footer():
     st.markdown(
-        '<div class="footer-band"><div class="ft">Spotify Data Explorer</div>'
+        '<div class="footer-band"><div class="flower"></div><div class="ft">Spotify Data Explorer</div>'
         "<p>Introduction to Data Structures and Algorithms (PSDA) · Vione · Stella · Ivy · Wafiq · Naura</p></div>",
         unsafe_allow_html=True,
     )
 
 
-def show_df(df, **kwargs):
-    """Tampilkan tabel dengan warna gelap (fallback ke tabel biasa jika Styler gagal)."""
-    try:
-        st.dataframe(df.style.set_properties(**{"background-color": "#15100b", "color": CREAM}), **kwargs)
-    except Exception:
-        st.dataframe(df, **kwargs)
+def _cell(v):
+    if isinstance(v, (bool, np.bool_)):
+        return "✓" if v else "✗"
+    if v is None or (isinstance(v, float) and math.isnan(v)):
+        return "–"
+    return esc(v)
+
+
+def show_df(df):
+    """Tabel bertema (HTML) - menggantikan st.dataframe agar warna ikut tema."""
+    show_index = not (isinstance(df.index, pd.RangeIndex) and df.index.start == 0)
+    head = ("<th>#</th>" if show_index else "") + "".join(f"<th>{esc(c)}</th>" for c in df.columns)
+    body = []
+    for idx, row in zip(df.index, df.itertuples(index=False)):
+        cells = (f"<td>{esc(idx)}</td>" if show_index else "") + "".join(f"<td>{_cell(v)}</td>" for v in row)
+        body.append(f"<tr>{cells}</tr>")
+    st.markdown(
+        f'<div class="tbl-wrap"><table><thead><tr>{head}</tr></thead><tbody>{"".join(body)}</tbody></table></div>',
+        unsafe_allow_html=True,
+    )
+
+
+def playlist(items):
+    """items = [(judul, sub, catatan), ...] -> kartu ala playlist."""
+    out = []
+    for i, (title, sub, note) in enumerate(items, 1):
+        cls = "pl-card sel" if i == 1 else "pl-card"
+        out.append(
+            f'<div class="pl"><div class="{cls}"><div class="pl-thumb">{i}</div>'
+            f'<div><div class="pl-title">{esc(title)}</div><div class="pl-sub">{esc(sub)}</div></div></div>'
+            f'<div class="pl-note">{esc(note)}</div></div>'
+        )
+    st.markdown("".join(out), unsafe_allow_html=True)
+
+
+def songs_playlist(res):
+    playlist([(r.track_name, r.artist_name, f"Popularity {r.popularity} · {r.year} · {r.genre}")
+              for r in res.itertuples(index=False)])
+
+
+def chart(fig):
+    fig.update_layout(margin=dict(l=10, r=10, t=50, b=10))
+    st.plotly_chart(fig, theme=None)
 
 
 # =====================================================================
@@ -313,8 +416,7 @@ def find_csv_files(path: str):
         elif os.path.isfile(cand):
             return [cand]
 
-    all_csv = list({os.path.basename(f).lower(): os.path.abspath(f)
-                    for b in reversed(bases) for f in _walk_files(b, (".csv", ".csv.gz"))}.values())
+    all_csv = list(dict.fromkeys(os.path.abspath(f) for b in bases for f in _walk_files(b, (".csv", ".csv.gz"))))
 
     # (2) nama file yang disebut di notebook
     wanted = notebook_csv_names(here)
@@ -644,20 +746,22 @@ def _esc(s, n=34):
 
 
 def tree_to_dot(root, limits):
-    colors = {"root": "#e8b04a", "genre": "#7fd6cd", "artist": "#f0d9a0", "track": "#e8dcc0"}
+    # kind -> (warna isi, warna teks)
+    colors = {"root": (OLIVE, WHITE), "genre": (SAGE_D, WHITE), "artist": ("#d3d6bb", INK), "track": (CREAM, INK)}
     lines = [
         "digraph G {",
         "rankdir=LR;",
         'bgcolor="transparent";',
-        'edge [color="#c9a24a", penwidth=1.3];',
-        'node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=11, color="#8a6a2f", fontcolor="#1a120a"];',
+        f'edge [color="{SAGE_D}", penwidth=1.4];',
+        f'node [shape=box, style="rounded,filled", fontname="Helvetica-Bold", fontsize=11, color="{SAGE_D}"];',
     ]
     counter = [0]
 
     def walk(node, level):
         nid = f"n{counter[0]}"
         counter[0] += 1
-        lines.append(f'{nid} [label="{_esc(node.label(emoji=False))}", fillcolor="{colors[node.kind]}"];')
+        fill, font = colors[node.kind]
+        lines.append(f'{nid} [label="{_esc(node.label(emoji=False))}", fillcolor="{fill}", fontcolor="{font}"];')
         kids = sorted(node.children.values(), key=lambda c: (-c.count, c.name))
         lim = limits[level] if level < len(limits) and limits[level] is not None else len(kids)
         for kid in kids[:lim]:
@@ -741,15 +845,17 @@ class BST:
         lines = [
             "digraph BST {",
             'bgcolor="transparent";',
-            'edge [color="#c9a24a", fontcolor="#e8b04a"];',
-            'node [shape=ellipse, style=filled, fillcolor="#7fd6cd", color="#8a6a2f", fontcolor="#1a120a", fontname="Helvetica", fontsize=11];',
+            f'edge [color="{SAGE_D}", fontcolor="{OLIVE}", penwidth=1.3];',
+            f'node [shape=ellipse, style=filled, fillcolor="{CREAM}", color="{SAGE_D}", fontcolor="{INK}", '
+            'fontname="Helvetica-Bold", fontsize=11];',
         ]
         if self.root is None:
             return "digraph BST {}"
         stack, cnt = [(self.root, "n0")], 1
         while stack:
             node, nid = stack.pop()
-            lines.append(f'{nid} [label="{_esc(node.key, n)}"];')
+            fill = f', fillcolor="{SAGE}"' if nid == "n0" else ""
+            lines.append(f'{nid} [label="{_esc(node.key, n)}"{fill}];')
             for side, child in (("L", node.left), ("R", node.right)):
                 if child:
                     cid = f"n{cnt}"
@@ -775,15 +881,7 @@ def show_rows(ds, idx_list, max_rows=500):
 
 # ---------------------------- HOME ----------------------------------
 def page_home(ds: Dataset):
-    hero("Spotify Data Explorer", "Data Structures &amp; Algorithms Project", badge=f"{ds.n:,} lagu dianalisis")
-    st.markdown(
-        '<div class="lore"><div class="lore-title">Apa itu <b>Spotify Data Explorer?</b></div>'
-        "<p>Aplikasi web untuk menjelajahi data lagu Spotify. Setiap fitur dibangun dengan struktur data dan "
-        "algoritma yang ditulis manual, lalu dibandingkan kecepatannya.</p>"
-        '<span class="chip">LINEAR SEARCH</span><span class="chip">BUBBLE · SELECTION · INSERTION · MERGE SORT</span>'
-        '<span class="chip">HIERARCHICAL TREE</span><span class="chip">BINARY SEARCH TREE</span></div>',
-        unsafe_allow_html=True,
-    )
+    hero("Spotify Data Explorer", "Statistik dataset & algoritma yang ditulis manual", badge=f"{ds.n:,} lagu dianalisis")
 
     df = ds.df
     c1, c2, c3, c4 = st.columns(4)
@@ -794,27 +892,24 @@ def page_home(ds: Dataset):
 
     st.subheader("Distribusi Lagu Berdasarkan Tahun Rilis")
     fig = px.bar(ds.year_counts, x="year", y="jumlah", labels={"year": "Tahun", "jumlah": "Jumlah lagu"})
-    st.plotly_chart(fig, theme=None)
+    chart(fig)
 
-    left, right = st.columns(2)
     top_n = st.slider("Jumlah Top-N", 5, 30, 10)
-    with left:
-        st.subheader(f"Top {top_n} Artis (Jumlah Lagu Terbanyak)")
-        top_art = ds.artist_counts.head(top_n).rename("jumlah_lagu").reset_index()
-        top_art.columns = ["artis", "jumlah_lagu"]
-        fig = px.bar(top_art.iloc[::-1], x="jumlah_lagu", y="artis", orientation="h")
-        st.plotly_chart(fig, theme=None)
-    with right:
-        st.subheader(f"Top {top_n} Lagu Terpopuler")
-        top_songs = df.nlargest(top_n, "popularity")[DISPLAY_COLS].reset_index(drop=True)
-        top_songs.index += 1
-        show_df(top_songs)
+
+    st.subheader(f"Top {top_n} Artis (Jumlah Lagu Terbanyak)")
+    top_art = ds.artist_counts.head(top_n).rename("jumlah_lagu").reset_index()
+    top_art.columns = ["artis", "jumlah_lagu"]
+    fig = px.bar(top_art.iloc[::-1], x="jumlah_lagu", y="artis", orientation="h")
+    chart(fig)
+
+    st.subheader(f"Top {top_n} Lagu Terpopuler")
+    songs_playlist(df.nlargest(top_n, "popularity")[DISPLAY_COLS].reset_index(drop=True))
 
     st.subheader("Rata-rata Popularity per Genre")
     gs = ds.genre_stats.sort_values("rata_rata", ascending=False)
     fig = px.bar(gs, x="genre", y="rata_rata", hover_data=["jumlah_lagu"],
                  labels={"rata_rata": "Rata-rata popularity", "genre": "Genre"}, height=450)
-    st.plotly_chart(fig, theme=None)
+    chart(fig)
 
 
 # ---------------------------- SEARCH --------------------------------
@@ -862,7 +957,7 @@ def page_search(ds: Dataset):
 
 # ---------------------------- SORTING -------------------------------
 def page_sorting(ds: Dataset):
-    hero("Music Sorting", "Ranking lagu &amp; perbandingan algoritma", badge="5 algoritma sorting")
+    hero("Music Sorting", "Ranking lagu & perbandingan algoritma", badge="5 algoritma sorting")
     st.caption(
         "Algoritma sorting ditulis manual (pure Python). Algoritma O(n²) sangat lambat untuk 1 juta lebih data, "
         "jadi ada pengaturan ukuran sampel / jumlah putaran (Top-K)."
@@ -895,9 +990,7 @@ def page_sorting(ds: Dataset):
             m1.metric("Jumlah data diproses", f"{len(keys):,}")
             m2.metric("Jumlah perbandingan", f"{comps:,}")
             m3.metric("Waktu eksekusi", ms(dt))
-            res = df.iloc[decode_idx(out[:k])][DISPLAY_COLS].reset_index(drop=True)
-            res.index += 1
-            show_df(res)
+            songs_playlist(df.iloc[decode_idx(out[:k])][DISPLAY_COLS].reset_index(drop=True))
 
     # --- Selection Sort: ranking artis ---
     with t2:
@@ -918,9 +1011,7 @@ def page_sorting(ds: Dataset):
             m2.metric("Jumlah perbandingan", f"{comps:,}")
             m3.metric("Waktu eksekusi", ms(dt))
             ids = decode_idx(out[:k])
-            res = pd.DataFrame({"artis": names[ids], "jumlah_lagu": counts[ids]})
-            res.index += 1
-            show_df(res)
+            playlist([(names[i], "Artis", f"{int(counts[i]):,} lagu") for i in ids])
 
     # --- Insertion Sort: urutan tahun ---
     with t3:
@@ -956,9 +1047,7 @@ def page_sorting(ds: Dataset):
             m1.metric("Jumlah data", f"{len(keys):,}")
             m2.metric("Jumlah perbandingan", f"{comps:,}")
             m3.metric("Waktu eksekusi", ms(dt))
-            res = df.iloc[decode_idx(out[:50])][DISPLAY_COLS].reset_index(drop=True)
-            res.index += 1
-            show_df(res)
+            songs_playlist(df.iloc[decode_idx(out[:50])][DISPLAY_COLS].reset_index(drop=True))
             st.caption("Menampilkan 50 lagu terpopuler dari data yang diurutkan.")
 
     # --- Perbandingan waktu ---
@@ -985,13 +1074,14 @@ def page_sorting(ds: Dataset):
             show_df(res)
             fig = px.bar(res, x="Algoritma", y="Waktu (ms)", color="Algoritma", log_y=log_y,
                          text="Waktu (ms)", title=f"Waktu eksekusi untuk n = {len(keys):,}")
-            st.plotly_chart(fig, theme=None)
+            fig.update_traces(textposition="outside")
+            chart(fig)
             st.caption("Python sorted() ditulis dalam C sehingga jauh lebih cepat; dimasukkan hanya sebagai pembanding.")
 
 
 # ---------------------------- TREE ----------------------------------
 def page_tree(ds: Dataset):
-    hero("Music Tree", "Genre → Artis → Lagu &amp; Binary Search Tree", badge="Hierarchical Tree · BST")
+    hero("Music Tree", "Genre → Artis → Lagu & Binary Search Tree", badge="Hierarchical Tree · BST")
     if ds.tree is None:
         with st.spinner("Membangun tree Genre → Artis (sekali saja)..."):
             ds.tree = build_genre_artist_tree(ds.df)
@@ -1005,7 +1095,7 @@ def page_tree(ds: Dataset):
         c1.metric("Root", tree.name)
         c2.metric("Node genre", f"{len(tree.children):,}")
         c3.metric("Node artis", f"{n_art:,}")
-        c4.metric("Level tree", "4 (root–lagu)")
+        c4.metric("Tinggi tree", "3 level (+ root)")
 
         genre = st.selectbox("Pilih genre", ds.genre_list, index=ds.genre_list.index("pop") if "pop" in ds.genre_list else 0)
         c1, c2 = st.columns(2)
@@ -1033,7 +1123,8 @@ def page_tree(ds: Dataset):
                 for a in sorted(gn.children.values(), key=lambda x: -x.count)[:5]:
                     data.append({"genre": gn.name, "artis": a.name, "lagu": a.count})
             fig = px.treemap(pd.DataFrame(data), path=["genre", "artis"], values="lagu", height=650)
-            st.plotly_chart(fig, theme=None)
+            fig.update_traces(marker=dict(line=dict(color=BG, width=2)), textfont=dict(color=WHITE, family=FONT))
+            chart(fig)
             st.caption("Pengelompokan genre: ukuran kotak = jumlah lagu (5 artis teratas per genre).")
 
     with t2:
@@ -1083,136 +1174,40 @@ def page_tree(ds: Dataset):
         st.graphviz_chart(st.session_state["bst_demo"].to_dot())
 
 
-# ------------------------ ALGORITHM COMPARISON ----------------------
-def page_compare(ds: Dataset):
-    hero("Algorithm Comparison", "Adu cepat searching &amp; sorting", badge="Benchmark")
-    t1, t2 = st.tabs(["Sorting", "Searching"])
-    df = ds.df
-
-    with t1:
-        st.write("Benchmark waktu eksekusi beberapa ukuran data. Data: sampel acak popularitas.")
-        algo_names = [a for a in ALGOS if a != "Python sorted() (Timsort)"]
-        chosen = st.multiselect("Algoritma", algo_names, default=algo_names[:4], key="b_algos")
-        sizes = st.multiselect("Ukuran data (algoritma O(n²) dibatasi ≤ 5.000)",
-                               [500, 1000, 2000, 3000, 4000, 5000, 10_000, 50_000, 100_000, 200_000],
-                               default=[500, 1000, 2000, 3000], key="b_sizes")
-        if st.button("Jalankan Benchmark Sorting", key="b_run"):
-            rows, prog = [], st.progress(0.0)
-            total = max(1, len(chosen) * len(sizes))
-            done = 0
-            for n in sorted(sizes):
-                idxs = sample_idx(ds.n, n)
-                keys = make_keys(df["popularity"].to_numpy()[idxs], idxs, descending=True)
-                for name in chosen:
-                    done += 1
-                    prog.progress(done / total)
-                    if COMPLEXITY[name] == "O(n²)" and n > 5000:
-                        continue
-                    _, comps, dt = timed(ALGOS[name], keys)
-                    rows.append({"Algoritma": name, "n": n, "Waktu (ms)": round(dt * 1000, 3), "Perbandingan": comps})
-            prog.empty()
-            if rows:
-                res = pd.DataFrame(rows)
-                fig = px.line(res, x="n", y="Waktu (ms)", color="Algoritma", markers=True, log_y=True,
-                              title="Waktu eksekusi vs ukuran data (skala log)")
-                st.plotly_chart(fig, theme=None)
-                show_df(res.pivot(index="n", columns="Algoritma", values="Waktu (ms)"))
-            else:
-                st.warning("Tidak ada kombinasi yang dijalankan.")
-
-    with t2:
-        st.write("Membandingkan **Linear Search**, **Binary Search** (pada list terurut), dan **BST** untuk pencarian judul lagu.")
-        c1, c2 = st.columns(2)
-        n = c1.slider("Jumlah data", 1_000, 100_000, 20_000, 1_000, key="s_n")
-        q = c2.slider("Jumlah query uji", 10, 200, 50, 10, key="s_q")
-        if st.button("Jalankan Benchmark Searching", key="s_run"):
-            idxs = sample_idx(ds.n, n)
-            names = [ds.tracks_l[i] for i in idxs]
-            queries = random.Random(5).sample(names, q)
-
-            t0 = time.perf_counter()
-            sorted_names = sorted(names)
-            t_sort = time.perf_counter() - t0
-            t0 = time.perf_counter()
-            bst = BST()
-            for i, nm in enumerate(names):
-                bst.insert(nm, i)
-            t_bst = time.perf_counter() - t0
-
-            stats = {"Linear Search": [0, 0.0], "Binary Search": [0, 0.0], "BST Search": [0, 0.0]}
-            for qq in queries:
-                _, c, dt = linear_search(names, qq, exact=True, stop_first=True)
-                stats["Linear Search"][0] += c
-                stats["Linear Search"][1] += dt
-                t0 = time.perf_counter()
-                _, c = binary_search(sorted_names, qq)
-                stats["Binary Search"][0] += c
-                stats["Binary Search"][1] += time.perf_counter() - t0
-                t0 = time.perf_counter()
-                _, c, _ = bst.search(qq)
-                stats["BST Search"][0] += c
-                stats["BST Search"][1] += time.perf_counter() - t0
-
-            prep = {"Linear Search": 0.0, "Binary Search": t_sort, "BST Search": t_bst}
-            cx = {"Linear Search": "O(n)", "Binary Search": "O(log n)", "BST Search": "O(log n) rata-rata, O(n) terburuk"}
-            res = pd.DataFrame([{
-                "Algoritma": a,
-                "Rata-rata perbandingan": round(v[0] / q, 1),
-                "Rata-rata waktu (µs)": round(v[1] / q * 1e6, 2),
-                "Biaya persiapan (ms)": round(prep[a] * 1000, 2),
-                "Kompleksitas": cx[a],
-            } for a, v in stats.items()])
-            show_df(res)
-            a1, a2 = st.columns(2)
-            a1.plotly_chart(px.bar(res, x="Algoritma", y="Rata-rata perbandingan", color="Algoritma", log_y=True,
-                                   title="Rata-rata perbandingan (log)"), theme=None)
-            a2.plotly_chart(px.bar(res, x="Algoritma", y="Rata-rata waktu (µs)", color="Algoritma", log_y=True,
-                                   title="Rata-rata waktu per pencarian (log)"), theme=None)
-            st.caption("Binary Search & BST butuh persiapan (sorting / membangun tree), tetapi jauh lebih cepat per pencarian.")
-
-
 # =====================================================================
 # 6. MAIN
 # =====================================================================
 PAGES = {
-    "🏠 Home": page_home,
-    "🔎 Music Search": page_search,
-    "📊 Music Sorting": page_sorting,
-    "🌳 Music Tree": page_tree,
-    "⚡ Algorithm Comparison": page_compare,
+    "Home": page_home,
+    "Music Search": page_search,
+    "Music Sorting": page_sorting,
+    "Music Tree": page_tree,
 }
 
 
 def main():
     inject_css()
-    st.sidebar.markdown('<div class="brand">Spotify<small>DATA EXPLORER</small></div><div class="brand-line"></div>',
-                        unsafe_allow_html=True)
-    page = st.sidebar.radio("Navigasi", list(PAGES))
-    with st.sidebar.expander("⚙️ Sumber data"):
-        path = st.text_input("Path / pola file CSV", DEFAULT_CSV,
-                             help="Kosongkan/biarkan default: app otomatis mencari data (lewat notebook .ipynb, subfolder, atau GitHub).")
-        ups = st.file_uploader("…atau upload CSV (boleh banyak part)", type="csv", accept_multiple_files=True)
+    nav_col, brand_col = st.columns([3, 1.4])
+    with nav_col:
+        page = st.radio("Navigasi", list(PAGES), horizontal=True, label_visibility="collapsed", key="nav")
+    brand_slot = brand_col.empty()
 
-    if ups:
-        ds = get_dataset(files=tuple(u.getvalue() for u in ups))
-    else:
-        found = find_csv_files(path)
-        if not found:
-            try:
-                found = list(download_from_github(GITHUB_REPO, GITHUB_BRANCH))
-            except Exception as e:
-                local_csv = [os.path.relpath(f, _app_dir()) for f in _walk_files(_app_dir(), (".csv", ".csv.gz"))]
-                st.error("Data Spotify tidak ditemukan.")
-                st.markdown(
-                    f"- **Folder app** (`{_app_dir()}`): file CSV yang terlihat → `{local_csv or 'tidak ada'}`\n"
-                    f"- **GitHub** (`{GITHUB_REPO}`, branch `{GITHUB_BRANCH}`): {type(e).__name__}: {e}\n\n"
-                    "Artinya file `spotify_data_part_1.csv.gz` & `spotify_data_part_2.csv.gz` belum ada di repo GitHub "
-                    "(cek halaman repo di browser). Jalankan ulang notebook upload sampai sel verifikasi menampilkan ✅, "
-                    "atau upload CSV lewat sidebar."
-                )
-                st.stop()
-        ds = get_dataset(paths=tuple(found))
-        st.sidebar.caption("Data: " + ", ".join(os.path.basename(f) for f in found))
+    found = find_csv_files(DEFAULT_CSV)
+    if not found:
+        try:
+            found = list(download_from_github(GITHUB_REPO, GITHUB_BRANCH))
+        except Exception as e:
+            local_csv = [os.path.relpath(f, _app_dir()) for f in _walk_files(_app_dir(), (".csv", ".csv.gz"))]
+            st.error("Data Spotify tidak ditemukan.")
+            st.markdown(
+                f"- **Folder app** (`{_app_dir()}`): file CSV yang terlihat → `{local_csv or 'tidak ada'}`\n"
+                f"- **GitHub** (`{GITHUB_REPO}`, branch `{GITHUB_BRANCH}`): {type(e).__name__}: {e}\n\n"
+                "Artinya file `spotify_data_part_1.csv.gz` & `spotify_data_part_2.csv.gz` belum ada di repo GitHub "
+                "(cek halaman repo di browser). Jalankan ulang notebook upload sampai sel verifikasi menampilkan ✅."
+            )
+            st.stop()
+    ds = get_dataset(paths=tuple(found))
+    brand_slot.markdown(brand_html(ds.n), unsafe_allow_html=True)
 
     PAGES[page](ds)
     footer()
