@@ -215,6 +215,98 @@ hr{ border-color:var(--glass-bd) !important; }
   .stApp h1{ font-size:2rem; }
   [data-testid="stMetricValue"], [data-testid="stMetricValue"] > div{ font-size:1.3rem; }
 }
+
+/* =====================================================
+   PERBAIKAN: teks terbaca, tab, input, info box, kartu metrik
+   (diletakkan paling bawah agar menimpa aturan di atas)
+   ===================================================== */
+
+/* ---------- Label widget & checkbox ---------- */
+[data-testid="stWidgetLabel"] p, [data-testid="stWidgetLabel"] label,
+[data-testid="stCheckbox"] p{
+  color:var(--cream) !important;
+}
+
+/* ---------- Kotak input teks ---------- */
+.stTextInput [data-baseweb="input"]{
+  background:rgba(255,255,255,.08) !important;
+  border:1px solid rgba(221,170,255,.30) !important;
+  border-radius:16px !important;
+}
+.stTextInput [data-baseweb="base-input"], .stTextInput input{
+  background:transparent !important;
+  color:var(--cream) !important;
+  -webkit-text-fill-color:var(--cream) !important;
+  caret-color:var(--lime) !important;
+}
+.stTextInput input::placeholder{ color:rgba(250,234,221,.5) !important; -webkit-text-fill-color:rgba(250,234,221,.5) !important; }
+
+/* ---------- Tab: teks terang, tanpa garis merah/abu ---------- */
+[data-baseweb="tab-highlight"], [data-baseweb="tab-border"]{ display:none !important; }
+[role="tablist"]{ border-bottom:0 !important; gap:.5rem !important; }
+button[role="tab"]{
+  height:auto !important; padding:.5rem 1.3rem !important; border-radius:999px !important;
+  background:rgba(255,255,255,.08) !important;
+  border:1px solid rgba(221,170,255,.28) !important;
+}
+button[role="tab"] p{ color:var(--cream) !important; font-weight:600 !important; }
+button[role="tab"]:hover:not([aria-selected="true"]){ background:rgba(221,170,255,.22) !important; }
+button[role="tab"][aria-selected="true"]{
+  background:var(--lime) !important; border-color:var(--lime) !important;
+  box-shadow:0 6px 20px rgba(210,242,106,.35) !important;
+}
+button[role="tab"][aria-selected="true"] p{ color:var(--ink) !important; font-weight:700 !important; }
+
+/* ---------- Info box (st.info) ---------- */
+[data-testid="stAlert"]{
+  background:linear-gradient(135deg, rgba(221,170,255,.16), rgba(242,156,183,.10)) !important;
+  border:1px solid rgba(221,170,255,.40) !important;
+  border-radius:18px !important;
+}
+[data-testid="stAlertContainer"]{ background:transparent !important; }
+[data-testid="stAlert"] *{ color:var(--cream) !important; }
+[data-testid="stAlert"] svg{ fill:var(--lav) !important; }
+
+/* ---------- Dropdown & slider (sekalian, supaya tidak gelap) ---------- */
+[data-baseweb="select"] div, [data-baseweb="select"] span{ color:var(--cream) !important; }
+[data-baseweb="popover"] li, [data-baseweb="popover"] li *{ color:var(--cream) !important; }
+[data-testid="stSliderThumbValue"], [data-testid="stTickBarMin"], [data-testid="stTickBarMax"]{ color:var(--cream) !important; }
+
+/* ---------- Kartu metrik: lebih menyala ---------- */
+[data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:nth-child(1) [data-testid="stMetric"],
+[data-testid="stHorizontalBlock"] > [data-testid="column"]:nth-child(1) [data-testid="stMetric"]{ --acc:#DDAAFF; --acc2:#F29CB7; }
+[data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:nth-child(2) [data-testid="stMetric"],
+[data-testid="stHorizontalBlock"] > [data-testid="column"]:nth-child(2) [data-testid="stMetric"]{ --acc:#F29CB7; --acc2:#FBCF4F; }
+[data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:nth-child(3) [data-testid="stMetric"],
+[data-testid="stHorizontalBlock"] > [data-testid="column"]:nth-child(3) [data-testid="stMetric"]{ --acc:#FBCF4F; --acc2:#D2F26A; }
+[data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:nth-child(4) [data-testid="stMetric"],
+[data-testid="stHorizontalBlock"] > [data-testid="column"]:nth-child(4) [data-testid="stMetric"]{ --acc:#D2F26A; --acc2:#DDAAFF; }
+
+[data-testid="stMetric"]{
+  --acc:#DDAAFF; --acc2:#F29CB7;
+  border:2px solid transparent !important;
+  background:
+    radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, var(--acc) 30%, transparent) 0%, transparent 60%) padding-box,
+    linear-gradient(145deg, #3a2250, #231a2e) padding-box,
+    linear-gradient(135deg, var(--acc), var(--acc2)) border-box !important;
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--acc) 25%, transparent),
+    0 10px 34px color-mix(in srgb, var(--acc) 38%, transparent),
+    0 0 52px color-mix(in srgb, var(--acc2) 22%, transparent) !important;
+  transition:transform .25s, box-shadow .25s;
+}
+[data-testid="stMetric"]:hover{
+  transform:translateY(-5px);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--acc) 45%, transparent),
+    0 16px 44px color-mix(in srgb, var(--acc) 55%, transparent),
+    0 0 70px color-mix(in srgb, var(--acc2) 35%, transparent) !important;
+}
+[data-testid="stMetricLabel"] p{ color:var(--acc) !important; font-weight:700 !important; letter-spacing:.02em; }
+[data-testid="stMetricValue"], [data-testid="stMetricValue"] > div{
+  color:#FFFFFF !important; font-size:1.7rem !important;
+  text-shadow:0 0 18px color-mix(in srgb, var(--acc) 70%, transparent);
+}
 """
 
 
@@ -899,7 +991,7 @@ def text_search_ui(ds, field):
     exact = c1.checkbox("Cocok persis (exact match)", key=f"ex_{field}")
     stop = c2.checkbox("Berhenti di kecocokan pertama", key=f"st_{field}")
     if not q.strip():
-        st.info(f"Ketik {label} untuk memulai Linear Search (tidak peka huruf besar/kecil).")
+        st.info(f"Masukkan {label}")
         return
     idx, comps, dt = linear_search(items, q.strip().lower(), exact, stop)
     m1, m2, m3 = st.columns(3)
@@ -911,7 +1003,6 @@ def text_search_ui(ds, field):
 
 def page_search(ds: Dataset):
     st.title("🔎 Music Search")
-    st.caption("Semua pencarian memakai **Linear Search**: data dicek satu per satu dari indeks 0.")
     t1, t2, t3 = st.tabs(["Judul Lagu", "Nama Artis", "Filter Genre & Tahun"])
     with t1:
         text_search_ui(ds, "track")
