@@ -662,6 +662,8 @@ def text_search_ui(ds, field):
     c1, c2 = st.columns(2)
     exact = c1.checkbox("Cocok persis (exact match)", key=f"ex_{field}")
     stop = c2.checkbox("Berhenti di kecocokan pertama", key=f"st_{field}")
+    if not q.strip():
+        st.info(f"Ketik {label} untuk memulai Linear Search (tidak peka huruf besar/kecil).")
         return
     idx, comps, dt = linear_search(items, q.strip().lower(), exact, stop)
     m1, m2, m3 = st.columns(3)
