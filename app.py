@@ -10,7 +10,6 @@ Cara menjalankan:
     streamlit run app.py
 
 Letakkan file `spotify_data.csv` di folder yang sama dengan app.py
-(atau upload lewat sidebar -> "Sumber data").
 """
 
 import glob
@@ -920,94 +919,6 @@ def page_tree(ds: Dataset):
         st.graphviz_chart(st.session_state["bst_demo"].to_dot())
 
 
-# ------------------------ ALGORITHM COMPARISON ----------------------
-def page_compare(ds: Dataset):
-    st.title("⚡ Algorithm Comparison")
-    t1, t2 = st.tabs(["Sorting", "Searching"])
-    df = ds.df
-
-    with t1:
-        st.write("Benchmark waktu eksekusi beberapa ukuran data. Data: sampel acak popularitas.")
-        algo_names = [a for a in ALGOS if a != "Python sorted() (Timsort)"]
-        chosen = st.multiselect("Algoritma", algo_names, default=algo_names[:4], key="b_algos")
-        sizes = st.multiselect("Ukuran data (algoritma O(n²) dibatasi ≤ 5.000)",
-                               [500, 1000, 2000, 3000, 4000, 5000, 10_000, 50_000, 100_000, 200_000],
-                               default=[500, 1000, 2000, 3000], key="b_sizes")
-        if st.button("Jalankan Benchmark Sorting", key="b_run"):
-            rows, prog = [], st.progress(0.0)
-            total = max(1, len(chosen) * len(sizes))
-            done = 0
-            for n in sorted(sizes):
-                idxs = sample_idx(ds.n, n)
-                keys = make_keys(df["popularity"].to_numpy()[idxs], idxs, descending=True)
-                for name in chosen:
-                    done += 1
-                    prog.progress(done / total)
-                    if COMPLEXITY[name] == "O(n²)" and n > 5000:
-                        continue
-                    _, comps, dt = timed(ALGOS[name], keys)
-                    rows.append({"Algoritma": name, "n": n, "Waktu (ms)": round(dt * 1000, 3), "Perbandingan": comps})
-            prog.empty()
-            if rows:
-                res = pd.DataFrame(rows)
-                fig = px.line(res, x="n", y="Waktu (ms)", color="Algoritma", markers=True, log_y=True,
-                              title="Waktu eksekusi vs ukuran data (skala log)")
-                st.plotly_chart(fig)
-                st.dataframe(res.pivot(index="n", columns="Algoritma", values="Waktu (ms)"))
-            else:
-                st.warning("Tidak ada kombinasi yang dijalankan.")
-
-    with t2:
-        st.write("Membandingkan **Linear Search**, **Binary Search** (pada list terurut), dan **BST** untuk pencarian judul lagu.")
-        c1, c2 = st.columns(2)
-        n = c1.slider("Jumlah data", 1_000, 100_000, 20_000, 1_000, key="s_n")
-        q = c2.slider("Jumlah query uji", 10, 200, 50, 10, key="s_q")
-        if st.button("Jalankan Benchmark Searching", key="s_run"):
-            idxs = sample_idx(ds.n, n)
-            names = [ds.tracks_l[i] for i in idxs]
-            queries = random.Random(5).sample(names, q)
-
-            t0 = time.perf_counter()
-            sorted_names = sorted(names)
-            t_sort = time.perf_counter() - t0
-            t0 = time.perf_counter()
-            bst = BST()
-            for i, nm in enumerate(names):
-                bst.insert(nm, i)
-            t_bst = time.perf_counter() - t0
-
-            stats = {"Linear Search": [0, 0.0], "Binary Search": [0, 0.0], "BST Search": [0, 0.0]}
-            for qq in queries:
-                _, c, dt = linear_search(names, qq, exact=True, stop_first=True)
-                stats["Linear Search"][0] += c
-                stats["Linear Search"][1] += dt
-                t0 = time.perf_counter()
-                _, c = binary_search(sorted_names, qq)
-                stats["Binary Search"][0] += c
-                stats["Binary Search"][1] += time.perf_counter() - t0
-                t0 = time.perf_counter()
-                _, c, _ = bst.search(qq)
-                stats["BST Search"][0] += c
-                stats["BST Search"][1] += time.perf_counter() - t0
-
-            prep = {"Linear Search": 0.0, "Binary Search": t_sort, "BST Search": t_bst}
-            cx = {"Linear Search": "O(n)", "Binary Search": "O(log n)", "BST Search": "O(log n) rata-rata, O(n) terburuk"}
-            res = pd.DataFrame([{
-                "Algoritma": a,
-                "Rata-rata perbandingan": round(v[0] / q, 1),
-                "Rata-rata waktu (µs)": round(v[1] / q * 1e6, 2),
-                "Biaya persiapan (ms)": round(prep[a] * 1000, 2),
-                "Kompleksitas": cx[a],
-            } for a, v in stats.items()])
-            st.dataframe(res)
-            a1, a2 = st.columns(2)
-            a1.plotly_chart(px.bar(res, x="Algoritma", y="Rata-rata perbandingan", color="Algoritma", log_y=True,
-                                   title="Rata-rata perbandingan (log)"))
-            a2.plotly_chart(px.bar(res, x="Algoritma", y="Rata-rata waktu (µs)", color="Algoritma", log_y=True,
-                                   title="Rata-rata waktu per pencarian (log)"))
-            st.caption("Binary Search & BST butuh persiapan (sorting / membangun tree), tetapi jauh lebih cepat per pencarian.")
-
-
 # =====================================================================
 # 6. MAIN
 # =====================================================================
@@ -1016,38 +927,27 @@ PAGES = {
     "🔎 Music Search": page_search,
     "📊 Music Sorting": page_sorting,
     "🌳 Music Tree": page_tree,
-    "⚡ Algorithm Comparison": page_compare,
 }
 
 
 def main():
     st.sidebar.title("🎵 Spotify Explorer")
     page = st.sidebar.radio("Navigasi", list(PAGES))
-    with st.sidebar.expander("⚙️ Sumber data"):
-        path = st.text_input("Path / pola file CSV", DEFAULT_CSV,
-                             help="Kosongkan/biarkan default: app otomatis mencari data (lewat notebook .ipynb, subfolder, atau GitHub).")
-        ups = st.file_uploader("…atau upload CSV (boleh banyak part)", type="csv", accept_multiple_files=True)
-
-    if ups:
-        ds = get_dataset(files=tuple(u.getvalue() for u in ups))
-    else:
-        found = find_csv_files(path)
-        if not found:
-            try:
-                found = list(download_from_github(GITHUB_REPO, GITHUB_BRANCH))
-            except Exception as e:
-                local_csv = [os.path.relpath(f, _app_dir()) for f in _walk_files(_app_dir(), (".csv", ".csv.gz"))]
-                st.error("Data Spotify tidak ditemukan.")
-                st.markdown(
-                    f"- **Folder app** (`{_app_dir()}`): file CSV yang terlihat → `{local_csv or 'tidak ada'}`\n"
-                    f"- **GitHub** (`{GITHUB_REPO}`, branch `{GITHUB_BRANCH}`): {type(e).__name__}: {e}\n\n"
-                    "Artinya file `spotify_data_part_1.csv.gz` & `spotify_data_part_2.csv.gz` belum ada di repo GitHub "
-                    "(cek halaman repo di browser). Jalankan ulang notebook upload sampai sel verifikasi menampilkan ✅, "
-                    "atau upload CSV lewat sidebar."
-                )
-                st.stop()
-        ds = get_dataset(paths=tuple(found))
-        st.sidebar.caption("Data: " + ", ".join(os.path.basename(f) for f in found))
+    found = find_csv_files(DEFAULT_CSV)
+    if not found:
+        try:
+            found = list(download_from_github(GITHUB_REPO, GITHUB_BRANCH))
+        except Exception as e:
+            local_csv = [os.path.relpath(f, _app_dir()) for f in _walk_files(_app_dir(), (".csv", ".csv.gz"))]
+            st.error("Data Spotify tidak ditemukan.")
+            st.markdown(
+                f"- **Folder app** (`{_app_dir()}`): file CSV yang terlihat → `{local_csv or 'tidak ada'}`\n"
+                f"- **GitHub** (`{GITHUB_REPO}`, branch `{GITHUB_BRANCH}`): {type(e).__name__}: {e}\n\n"
+                "Artinya file `spotify_data_part_1.csv.gz` & `spotify_data_part_2.csv.gz` belum ada di repo GitHub "
+                "(cek halaman repo di browser). Jalankan ulang notebook upload sampai sel verifikasi menampilkan ✅."
+            )
+            st.stop()
+    ds = get_dataset(paths=tuple(found))
 
     PAGES[page](ds)
 
