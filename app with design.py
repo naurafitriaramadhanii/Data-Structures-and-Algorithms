@@ -14,6 +14,7 @@ Letakkan file `spotify_data.csv` di folder yang sama dengan app.py
 """
 
 import glob
+import html as html_lib
 import io
 import json
 import math
@@ -307,6 +308,46 @@ button[role="tab"][aria-selected="true"] p{ color:var(--ink) !important; font-we
   color:#FFFFFF !important; font-size:1.7rem !important;
   text-shadow:0 0 18px color-mix(in srgb, var(--acc) 70%, transparent);
 }
+
+/* ---------- Tabel bertema (fungsi show_table) ---------- */
+.stApp .dz-wrap{
+  overflow:auto; border-radius:22px; margin:.4rem 0 1rem;
+  border:1px solid rgba(221,170,255,.30);
+  background:linear-gradient(145deg, rgba(255,255,255,.07), rgba(255,255,255,.02)), rgba(34,26,46,.80);
+  box-shadow:0 14px 44px rgba(18,14,23,.45), 0 0 44px rgba(221,170,255,.14);
+}
+.stApp .dz-wrap .dz-table{
+  width:100%; border-collapse:separate !important; border-spacing:0; font-size:.95rem;
+  color:var(--cream); background:transparent !important; border:0 !important; margin:0;
+}
+/* header gradient: lavender -> rose -> sun */
+.stApp .dz-wrap .dz-table thead{
+  position:sticky; top:0; z-index:2;
+  background:linear-gradient(90deg, #DDAAFF 0%, #F29CB7 55%, #FBCF4F 100%) !important;
+}
+.stApp .dz-wrap .dz-table th{
+  padding:.85rem 1rem !important; text-align:left; white-space:nowrap;
+  background:transparent !important; border:0 !important; color:var(--ink) !important;
+  font-family:'Syne',sans-serif; font-weight:700; font-size:.78rem;
+  letter-spacing:.07em; text-transform:uppercase;
+}
+/* baris: kaca gelap, zebra lavender, hover lime */
+.stApp .dz-wrap .dz-table td{
+  padding:.7rem 1rem !important; color:var(--cream) !important;
+  background:transparent !important; border:0 !important;
+  border-bottom:1px solid rgba(221,170,255,.12) !important;
+}
+.stApp .dz-wrap .dz-table tbody tr:nth-child(even) td{ background:rgba(221,170,255,.07) !important; }
+.stApp .dz-wrap .dz-table tbody tr:hover td{ background:rgba(210,242,106,.13) !important; }
+.stApp .dz-wrap .dz-table tbody tr:last-child td{ border-bottom:0 !important; }
+.stApp .dz-wrap .dz-table th.dz-idx{ text-align:center; width:3rem; }
+.stApp .dz-wrap .dz-table td.dz-idx{ text-align:center; color:var(--lav) !important; font-weight:600; }
+.stApp .dz-wrap .dz-table th.dz-num, .stApp .dz-wrap .dz-table td.dz-num{
+  text-align:right; font-variant-numeric:tabular-nums;
+}
+.dz-pill{ display:inline-block; padding:.12rem .75rem; border-radius:999px; font-weight:700; font-size:.82rem; }
+.dz-genre{ background:rgba(221,170,255,.18); color:var(--lav); border:1px solid rgba(221,170,255,.38); }
+.dz-pop{ background:var(--lime); color:var(--ink); box-shadow:0 4px 14px rgba(210,242,106,.28); }
 """
 
 
@@ -935,12 +976,65 @@ class BST:
 # =====================================================================
 # 5. HALAMAN
 # =====================================================================
+def show_table(df, max_height=520):
+    """Tabel bertema Dusk Gradient (HTML + CSS).
+    Pengganti st.dataframe, karena st.dataframe digambar di canvas sehingga warnanya tidak bisa diubah lewat CSS."""
+    if df is None or len(df) == 0:
+        st.info("Tidak ada data.")
+        return
+    cols = list(df.columns)
+    idx = df.index
+    if isinstance(idx, pd.RangeIndex) and idx.start == 0:
+        row_ids = [i + 1 for i in idx]  # nomor urut mulai dari 1
+    else:
+        row_ids = list(idx)
+    num_cols = {c for c in cols
+                if pd.api.types.is_numeric_dtype(df[c]) and not pd.api.types.is_bool_dtype(df[c])}
+
+    def fmt(col, v):
+        if v is None or (not isinstance(v, str) and pd.isna(v)):
+            return "—"
+        if isinstance(v, (bool, np.bool_)):
+            return "✅" if v else "❌"
+        if isinstance(v, (int, np.integer)):
+            return str(int(v)) if col == "year" else f"{int(v):,}"
+        if isinstance(v, (float, np.floating)):
+            return f"{float(v):,.3f}".rstrip("0").rstrip(".")
+        return html_lib.escape(str(v)).replace("$", "&#36;")
+
+    def cell(col, v):
+        text = fmt(col, v)
+        if col == "genre":
+            return f'<td><span class="dz-pill dz-genre">{text}</span></td>'
+        if col == "popularity":
+            return f'<td class="dz-num"><span class="dz-pill dz-pop">{text}</span></td>'
+        cls = ' class="dz-num"' if col in num_cols else ""
+        return f"<td{cls}>{text}</td>"
+
+    head = ['<th class="dz-idx">#</th>']
+    for c in cols:
+        cls = ' class="dz-num"' if c in num_cols else ""
+        head.append(f"<th{cls}>{html_lib.escape(str(c).replace('_', ' '))}</th>")
+
+    body = []
+    for rid, row in zip(row_ids, df.itertuples(index=False, name=None)):
+        tds = "".join(cell(c, v) for c, v in zip(cols, row))
+        body.append(f'<tr><td class="dz-idx">{html_lib.escape(str(rid))}</td>{tds}</tr>')
+
+    table = (
+        f'<div class="dz-wrap" style="max-height:{int(max_height)}px">'
+        f'<table class="dz-table"><thead><tr>{"".join(head)}</tr></thead>'
+        f'<tbody>{"".join(body)}</tbody></table></div>'
+    )
+    st.markdown(table, unsafe_allow_html=True)
+
+
 def show_rows(ds, idx_list, max_rows=500):
     if not idx_list:
         st.info("Tidak ada data yang cocok.")
         return
     shown = idx_list[:max_rows]
-    st.dataframe(ds.df.iloc[shown][DISPLAY_COLS].reset_index(drop=True))
+    show_table(ds.df.iloc[shown][DISPLAY_COLS].reset_index(drop=True))
     if len(idx_list) > max_rows:
         st.caption(f"Menampilkan {max_rows:,} dari {len(idx_list):,} hasil.")
 
@@ -973,7 +1067,7 @@ def page_home(ds: Dataset):
         st.subheader(f"Top {top_n} Lagu Terpopuler")
         top_songs = df.nlargest(top_n, "popularity")[DISPLAY_COLS].reset_index(drop=True)
         top_songs.index += 1
-        st.dataframe(top_songs)
+        show_table(top_songs)
 
     st.subheader("Rata-rata Popularity per Genre")
     gs = ds.genre_stats.sort_values("rata_rata", ascending=False)
@@ -1061,7 +1155,7 @@ def page_sorting(ds: Dataset):
             m3.metric("Waktu eksekusi", ms(dt))
             res = df.iloc[decode_idx(out[:k])][DISPLAY_COLS].reset_index(drop=True)
             res.index += 1
-            st.dataframe(res)
+            show_table(res)
 
     # --- Selection Sort: ranking artis ---
     with t2:
@@ -1084,7 +1178,7 @@ def page_sorting(ds: Dataset):
             ids = decode_idx(out[:k])
             res = pd.DataFrame({"artis": names[ids], "jumlah_lagu": counts[ids]})
             res.index += 1
-            st.dataframe(res)
+            show_table(res)
 
     # --- Insertion Sort: urutan tahun ---
     with t3:
@@ -1101,7 +1195,7 @@ def page_sorting(ds: Dataset):
             m2.metric("Jumlah perbandingan", f"{comps:,}")
             m3.metric("Waktu eksekusi", ms(dt))
             res = df.iloc[decode_idx(out)][DISPLAY_COLS].reset_index(drop=True)
-            st.dataframe(res.head(200))
+            show_table(res.head(200))
             st.caption("Menampilkan 200 baris pertama hasil pengurutan.")
 
     # --- Merge Sort: popularitas ---
@@ -1122,7 +1216,7 @@ def page_sorting(ds: Dataset):
             m3.metric("Waktu eksekusi", ms(dt))
             res = df.iloc[decode_idx(out[:50])][DISPLAY_COLS].reset_index(drop=True)
             res.index += 1
-            st.dataframe(res)
+            show_table(res)
             st.caption("Menampilkan 50 lagu terpopuler dari data yang diurutkan.")
 
     # --- Perbandingan waktu ---
@@ -1146,7 +1240,7 @@ def page_sorting(ds: Dataset):
                 prog.progress((i + 1) / len(ALGOS))
             prog.empty()
             res = pd.DataFrame(rows).sort_values("Waktu (ms)").reset_index(drop=True)
-            st.dataframe(res)
+            show_table(res)
             fig = px.bar(res, x="Algoritma", y="Waktu (ms)", color="Algoritma", log_y=log_y,
                          text="Waktu (ms)", title=f"Waktu eksekusi untuk n = {len(keys):,}")
             st.plotly_chart(fig)
