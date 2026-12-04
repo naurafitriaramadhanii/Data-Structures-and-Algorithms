@@ -10,18 +10,14 @@ Cara menjalankan:
     streamlit run app.py
 
 Letakkan file `spotify_data.csv` di folder yang sama dengan app.py
+(atau upload lewat sidebar -> "Sumber data").
 """
 
-import glob
 import io
-import json
 import math
 import os
 import random
-import re
-import tempfile
 import time
-import urllib.request
 
 import numpy as np
 import pandas as pd
@@ -31,13 +27,6 @@ import streamlit as st
 st.set_page_config(page_title="Spotify Data Explorer", page_icon="🎵", layout="wide")
 
 DEFAULT_CSV = "spotify_data.csv"
-PART_PATTERN = "spotify_data_part_*.csv*"   # .csv atau .csv.gz
-GITHUB_REPO = "naurafitriaramadhanii/Data-Structures-and-Algorithms"  # fallback: unduh data dari repo ini
-GITHUB_BRANCH = "main"
-# urutan kolom file asli (dipakai jika salah satu part tidak punya header)
-ALL_COLS = ["idx", "artist_name", "track_name", "track_id", "popularity", "year", "genre",
-            "danceability", "energy", "key", "loudness", "mode", "speechiness", "acousticness",
-            "instrumentalness", "liveness", "valence", "tempo", "duration_ms", "time_signature"]
 USE_COLS = ["artist_name", "track_name", "popularity", "year", "genre"]
 DISPLAY_COLS = ["track_name", "artist_name", "genre", "year", "popularity"]
 
@@ -85,126 +74,21 @@ def _clean(df: pd.DataFrame) -> pd.DataFrame:
     return df.reset_index(drop=True)
 
 
-def _read_part(src) -> pd.DataFrame:
-    """Baca satu file CSV. Jika file tidak punya header (mis. part 2), kolom diberi nama manual."""
-    def rewind():
-        if hasattr(src, "seek"):
-            src.seek(0)
-
-    head = pd.read_csv(src, nrows=0)
-    rewind()
-    if all(c in head.columns for c in USE_COLS):
-        df = pd.read_csv(src, usecols=USE_COLS)
-    else:
-        df = pd.read_csv(src, header=None, names=ALL_COLS[: len(head.columns)], usecols=USE_COLS)
-    return df
-
-
 @st.cache_resource(show_spinner="Memuat dataset & menyiapkan struktur data (sekali saja)...")
-def get_dataset(paths: tuple = (), files: tuple = ()) -> Dataset:
-    """paths = tuple path file; files = tuple bytes (hasil upload). Semua part digabung."""
-    parts = [_read_part(p) for p in paths] + [_read_part(io.BytesIO(b)) for b in files]
-    raw = pd.concat(parts, ignore_index=True)
+def get_dataset(path: str, file_bytes: bytes = None) -> Dataset:
+    if file_bytes is not None:
+        raw = pd.read_csv(io.BytesIO(file_bytes), usecols=USE_COLS)
+    else:
+        raw = pd.read_csv(path, usecols=USE_COLS)
     return Dataset(_clean(raw))
 
 
-def _natural_key(p):
-    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", str(p))]
-
-
-def _app_dir():
-    return os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
-
-
-def _walk_files(base, suffix):
-    """Telusuri semua subfolder (kecuali folder tersembunyi / virtualenv)."""
-    skip = {"node_modules", "site-packages", "venv", "env", "__pycache__"}
-    for root, dirs, files in os.walk(base):
-        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in skip]
-        for f in files:
-            if f.lower().endswith(suffix):
-                yield os.path.join(root, f)
-
-
-def notebook_csv_names(base):
-    """Baca semua file .ipynb di repo, ambil nama file CSV (spotify*.csv) yang disebut di dalam sel-selnya."""
-    names = set()
-    for nb_path in _walk_files(base, ".ipynb"):
-        try:
-            with open(nb_path, encoding="utf-8") as f:
-                nb = json.load(f)
-        except Exception:
-            continue
-        for cell in nb.get("cells", []):
-            src = cell.get("source", "")
-            src = "".join(src) if isinstance(src, list) else src
-            src = src.replace("\\", "/")
-            for m in re.findall(r"[\w.\-]+\.csv(?:\.gz)?", src, flags=re.I):
-                if "spotify" in m.lower():
-                    names.add(m.lower())
-    return names
-
-
-def find_csv_files(path: str):
-    """Urutan pencarian: (1) path/pola dari sidebar, (2) nama file yang disebut di ipynb,
-    (3) spotify_data_part_*.csv di semua subfolder, (4) spotify_data.csv di semua subfolder."""
-    here = _app_dir()
-    bases = [".", here]
-
-    # (1) path / pola yang diketik di sidebar
-    for base in bases:
-        cand = os.path.join(base, path)
-        if any(ch in path for ch in "*?["):
-            hits = sorted(glob.glob(cand), key=_natural_key)
-            if hits:
-                return hits
-        elif os.path.isfile(cand):
-            return [cand]
-
-    all_csv = list(dict.fromkeys(os.path.abspath(f) for b in bases for f in _walk_files(b, (".csv", ".csv.gz"))))
-
-    # (2) nama file yang disebut di notebook
-    wanted = notebook_csv_names(here)
-    hits = [f for f in all_csv if os.path.basename(f).lower() in wanted]
-    parts = [f for f in hits if "part" in os.path.basename(f).lower()]
-    if parts or hits:
-        return sorted(parts or hits, key=_natural_key)
-
-    # (3) & (4) pola standar
-    parts = [f for f in all_csv if re.fullmatch(r"spotify_data_part_\d+\.csv(\.gz)?", os.path.basename(f).lower())]
-    if parts:
-        return sorted(parts, key=_natural_key)
-    single = [f for f in all_csv if os.path.basename(f).lower() in (DEFAULT_CSV, DEFAULT_CSV + ".gz")]
-    return single
-
-
-@st.cache_resource(show_spinner="Mengunduh data dari GitHub...")
-def download_from_github(repo: str, branch: str):
-    """Fallback: cari file spotify*.csv di repo GitHub lalu unduh ke folder sementara.
-    Jika tidak ada file, raise error (hasil kosong TIDAK di-cache)."""
-    api = f"https://api.github.com/repos/{repo}/git/trees/{branch}?recursive=1"
-    req = urllib.request.Request(api, headers={"User-Agent": "spotify-streamlit-app"})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        tree = json.load(r)["tree"]
-    blobs = [t["path"] for t in tree if t["type"] == "blob"]
-    paths = [p for p in blobs if re.search(r"spotify.*\.csv(\.gz)?$", p, re.I)]
-    if not paths:
-        raise FileNotFoundError(
-            f"Repo '{repo}' branch '{branch}' berisi {len(blobs)} file tetapi tidak ada spotify*.csv. "
-            f"File yang terlihat: {', '.join(blobs[:12]) or '(kosong)'}"
-        )
-    parts = [p for p in paths if "part" in os.path.basename(p).lower()]
-    chosen = sorted(parts or paths, key=_natural_key)
-    out_dir = os.path.join(tempfile.gettempdir(), "spotify_data_cache")
-    os.makedirs(out_dir, exist_ok=True)
-    local = []
-    for rel in chosen:
-        dest = os.path.join(out_dir, os.path.basename(rel))
-        if not os.path.exists(dest):
-            url = f"https://raw.githubusercontent.com/{repo}/{branch}/{rel}"
-            urllib.request.urlretrieve(url, dest)
-        local.append(dest)
-    return tuple(local)
+def resolve_path(path: str):
+    here = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else "."
+    for p in (path, os.path.join(here, path)):
+        if os.path.exists(p):
+            return p
+    return None
 
 
 # =====================================================================
@@ -919,6 +803,94 @@ def page_tree(ds: Dataset):
         st.graphviz_chart(st.session_state["bst_demo"].to_dot())
 
 
+# ------------------------ ALGORITHM COMPARISON ----------------------
+def page_compare(ds: Dataset):
+    st.title("⚡ Algorithm Comparison")
+    t1, t2 = st.tabs(["Sorting", "Searching"])
+    df = ds.df
+
+    with t1:
+        st.write("Benchmark waktu eksekusi beberapa ukuran data. Data: sampel acak popularitas.")
+        algo_names = [a for a in ALGOS if a != "Python sorted() (Timsort)"]
+        chosen = st.multiselect("Algoritma", algo_names, default=algo_names[:4], key="b_algos")
+        sizes = st.multiselect("Ukuran data (algoritma O(n²) dibatasi ≤ 5.000)",
+                               [500, 1000, 2000, 3000, 4000, 5000, 10_000, 50_000, 100_000, 200_000],
+                               default=[500, 1000, 2000, 3000], key="b_sizes")
+        if st.button("Jalankan Benchmark Sorting", key="b_run"):
+            rows, prog = [], st.progress(0.0)
+            total = max(1, len(chosen) * len(sizes))
+            done = 0
+            for n in sorted(sizes):
+                idxs = sample_idx(ds.n, n)
+                keys = make_keys(df["popularity"].to_numpy()[idxs], idxs, descending=True)
+                for name in chosen:
+                    done += 1
+                    prog.progress(done / total)
+                    if COMPLEXITY[name] == "O(n²)" and n > 5000:
+                        continue
+                    _, comps, dt = timed(ALGOS[name], keys)
+                    rows.append({"Algoritma": name, "n": n, "Waktu (ms)": round(dt * 1000, 3), "Perbandingan": comps})
+            prog.empty()
+            if rows:
+                res = pd.DataFrame(rows)
+                fig = px.line(res, x="n", y="Waktu (ms)", color="Algoritma", markers=True, log_y=True,
+                              title="Waktu eksekusi vs ukuran data (skala log)")
+                st.plotly_chart(fig)
+                st.dataframe(res.pivot(index="n", columns="Algoritma", values="Waktu (ms)"))
+            else:
+                st.warning("Tidak ada kombinasi yang dijalankan.")
+
+    with t2:
+        st.write("Membandingkan **Linear Search**, **Binary Search** (pada list terurut), dan **BST** untuk pencarian judul lagu.")
+        c1, c2 = st.columns(2)
+        n = c1.slider("Jumlah data", 1_000, 100_000, 20_000, 1_000, key="s_n")
+        q = c2.slider("Jumlah query uji", 10, 200, 50, 10, key="s_q")
+        if st.button("Jalankan Benchmark Searching", key="s_run"):
+            idxs = sample_idx(ds.n, n)
+            names = [ds.tracks_l[i] for i in idxs]
+            queries = random.Random(5).sample(names, q)
+
+            t0 = time.perf_counter()
+            sorted_names = sorted(names)
+            t_sort = time.perf_counter() - t0
+            t0 = time.perf_counter()
+            bst = BST()
+            for i, nm in enumerate(names):
+                bst.insert(nm, i)
+            t_bst = time.perf_counter() - t0
+
+            stats = {"Linear Search": [0, 0.0], "Binary Search": [0, 0.0], "BST Search": [0, 0.0]}
+            for qq in queries:
+                _, c, dt = linear_search(names, qq, exact=True, stop_first=True)
+                stats["Linear Search"][0] += c
+                stats["Linear Search"][1] += dt
+                t0 = time.perf_counter()
+                _, c = binary_search(sorted_names, qq)
+                stats["Binary Search"][0] += c
+                stats["Binary Search"][1] += time.perf_counter() - t0
+                t0 = time.perf_counter()
+                _, c, _ = bst.search(qq)
+                stats["BST Search"][0] += c
+                stats["BST Search"][1] += time.perf_counter() - t0
+
+            prep = {"Linear Search": 0.0, "Binary Search": t_sort, "BST Search": t_bst}
+            cx = {"Linear Search": "O(n)", "Binary Search": "O(log n)", "BST Search": "O(log n) rata-rata, O(n) terburuk"}
+            res = pd.DataFrame([{
+                "Algoritma": a,
+                "Rata-rata perbandingan": round(v[0] / q, 1),
+                "Rata-rata waktu (µs)": round(v[1] / q * 1e6, 2),
+                "Biaya persiapan (ms)": round(prep[a] * 1000, 2),
+                "Kompleksitas": cx[a],
+            } for a, v in stats.items()])
+            st.dataframe(res)
+            a1, a2 = st.columns(2)
+            a1.plotly_chart(px.bar(res, x="Algoritma", y="Rata-rata perbandingan", color="Algoritma", log_y=True,
+                                   title="Rata-rata perbandingan (log)"))
+            a2.plotly_chart(px.bar(res, x="Algoritma", y="Rata-rata waktu (µs)", color="Algoritma", log_y=True,
+                                   title="Rata-rata waktu per pencarian (log)"))
+            st.caption("Binary Search & BST butuh persiapan (sorting / membangun tree), tetapi jauh lebih cepat per pencarian.")
+
+
 # =====================================================================
 # 6. MAIN
 # =====================================================================
@@ -927,27 +899,25 @@ PAGES = {
     "🔎 Music Search": page_search,
     "📊 Music Sorting": page_sorting,
     "🌳 Music Tree": page_tree,
+    "⚡ Algorithm Comparison": page_compare,
 }
 
 
 def main():
     st.sidebar.title("🎵 Spotify Explorer")
     page = st.sidebar.radio("Navigasi", list(PAGES))
-    found = find_csv_files(DEFAULT_CSV)
-    if not found:
-        try:
-            found = list(download_from_github(GITHUB_REPO, GITHUB_BRANCH))
-        except Exception as e:
-            local_csv = [os.path.relpath(f, _app_dir()) for f in _walk_files(_app_dir(), (".csv", ".csv.gz"))]
-            st.error("Data Spotify tidak ditemukan.")
-            st.markdown(
-                f"- **Folder app** (`{_app_dir()}`): file CSV yang terlihat → `{local_csv or 'tidak ada'}`\n"
-                f"- **GitHub** (`{GITHUB_REPO}`, branch `{GITHUB_BRANCH}`): {type(e).__name__}: {e}\n\n"
-                "Artinya file `spotify_data_part_1.csv.gz` & `spotify_data_part_2.csv.gz` belum ada di repo GitHub "
-                "(cek halaman repo di browser). Jalankan ulang notebook upload sampai sel verifikasi menampilkan ✅."
-            )
+    with st.sidebar.expander("⚙️ Sumber data"):
+        path = st.text_input("Path file CSV", DEFAULT_CSV)
+        up = st.file_uploader("…atau upload CSV", type="csv")
+
+    if up is not None:
+        ds = get_dataset("upload", up.getvalue())
+    else:
+        real = resolve_path(path)
+        if real is None:
+            st.error(f"File `{path}` tidak ditemukan. Letakkan di folder yang sama dengan app.py atau upload lewat sidebar.")
             st.stop()
-    ds = get_dataset(paths=tuple(found))
+        ds = get_dataset(real)
 
     PAGES[page](ds)
 
