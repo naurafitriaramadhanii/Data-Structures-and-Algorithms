@@ -2,17 +2,6 @@
 """
 SPOTIFY DATA EXPLORER - Streamlit Web App
 =========================================
-Fitur : Statistik, Searching (Linear Search), Sorting (Bubble/Selection/
-        Insertion/Merge/Quick), Tree (Genre -> Artis -> Lagu) dan BST.
-Tema  : "Dusk Gradient" (CSS + warna grafik ada di bagian TEMA di bawah).
-
-Cara menjalankan:
-    pip install streamlit pandas numpy plotly
-    streamlit run app.py
-
-Letakkan file `spotify_data.csv` di folder yang sama dengan app.py
-"""
-
 import glob
 import html as html_lib
 import io
