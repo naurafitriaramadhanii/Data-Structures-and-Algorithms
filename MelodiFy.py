@@ -228,54 +228,35 @@ hr{ border-color:var(--glass-bd) !important; }
   color:var(--cream) !important;
 }
 
-/* ---------- Kotak input teks: latar krem, teks HITAM ---------- */
-.stTextInput [data-baseweb="input"],
-[data-testid="stTextInputRootElement"]{
-  background:var(--cream) !important;
-  border:1.5px solid var(--lav) !important;
+/* ---------- Kotak input teks ---------- */
+.stTextInput [data-baseweb="input"]{
+  background:rgba(255,255,255,.08) !important;
+  border:1px solid rgba(221,170,255,.30) !important;
   border-radius:16px !important;
-}
-/* jika kotak dibungkus bertingkat, hanya pembungkus terluar yang diberi latar & garis */
-[data-testid="stTextInputRootElement"] [data-baseweb="input"],
-[data-testid="stTextInputRootElement"] [data-baseweb="base-input"]{
-  background:transparent !important; border:0 !important; box-shadow:none !important;
-}
-.stTextInput [data-baseweb="input"]:focus-within,
-[data-testid="stTextInputRootElement"]:focus-within{
-  border-color:var(--rose) !important;
-  box-shadow:0 0 0 3px rgba(242,156,183,.35) !important;
 }
 .stTextInput [data-baseweb="base-input"], .stTextInput input{
   background:transparent !important;
-  color:#111111 !important;
-  -webkit-text-fill-color:#111111 !important;
-  caret-color:#111111 !important;
+  color:var(--cream) !important;
+  -webkit-text-fill-color:var(--cream) !important;
+  caret-color:var(--lime) !important;
 }
-.stTextInput input::placeholder{ color:rgba(17,17,17,.45) !important; -webkit-text-fill-color:rgba(17,17,17,.45) !important; }
-[data-testid="InputInstructions"], [data-testid="InputInstructions"] *{ color:rgba(27,19,32,.60) !important; }
+.stTextInput input::placeholder{ color:rgba(250,234,221,.5) !important; -webkit-text-fill-color:rgba(250,234,221,.5) !important; }
 
-/* ---------- Tab: teks PUTIH, chip rapi, tanpa garis merah/abu ---------- */
+/* ---------- Tab: teks terang, tanpa garis merah/abu ---------- */
 [data-baseweb="tab-highlight"], [data-baseweb="tab-border"]{ display:none !important; }
-[role="tablist"]{ border-bottom:0 !important; box-shadow:none !important; gap:.5rem !important; flex-wrap:wrap; }
-[role="tablist"] > div:empty{ display:none !important; }
-[role="tab"]{
+[role="tablist"]{ border-bottom:0 !important; gap:.5rem !important; }
+button[role="tab"]{
   height:auto !important; padding:.5rem 1.3rem !important; border-radius:999px !important;
   background:rgba(255,255,255,.08) !important;
   border:1px solid rgba(221,170,255,.28) !important;
-  box-shadow:none !important;
 }
-[role="tab"]::before, [role="tab"]::after{ display:none !important; }
-[role="tab"]:not([aria-selected="true"]), [role="tab"]:not([aria-selected="true"]) *{
-  color:#FFFFFF !important; font-weight:600 !important;
-}
-[role="tab"]:not([aria-selected="true"]):hover{ background:rgba(221,170,255,.22) !important; }
-[role="tab"][aria-selected="true"]{
+button[role="tab"] p{ color:var(--cream) !important; font-weight:600 !important; }
+button[role="tab"]:hover:not([aria-selected="true"]){ background:rgba(221,170,255,.22) !important; }
+button[role="tab"][aria-selected="true"]{
   background:var(--lime) !important; border-color:var(--lime) !important;
   box-shadow:0 6px 20px rgba(210,242,106,.35) !important;
 }
-[role="tab"][aria-selected="true"], [role="tab"][aria-selected="true"] *{
-  color:var(--ink) !important; font-weight:700 !important;
-}
+button[role="tab"][aria-selected="true"] p{ color:var(--ink) !important; font-weight:700 !important; }
 
 /* ---------- Info box (st.info) ---------- */
 [data-testid="stAlert"]{
